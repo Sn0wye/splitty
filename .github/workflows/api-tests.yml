@@ -35,7 +35,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '10.0.x'
 
       # There are no NuGet lockfiles yet. Cache packages, then always restore
       # project assets instead of caching bin/obj or skipping restore on a hit.

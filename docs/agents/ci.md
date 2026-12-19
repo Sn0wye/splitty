@@ -3,7 +3,7 @@
 One workflow runs on pull requests:
 
 - `.github/workflows/api-tests.yml` runs `Splitty.API.Tests` on Ubuntu with
-  .NET 9 when `Splitty-API/**` or backend build configuration changes.
+  .NET 10 when `Splitty-API/**` or backend build configuration changes.
   Testcontainers starts PostgreSQL; `ApiFactory` supplies the test-only
   configuration, so the workflow sets no secrets.
 

@@ -7,7 +7,7 @@ Three deliverables in one repo:
 
 | Path | What |
 |---|---|
-| `Splitty-API/` | .NET 9 REST API, PostgreSQL, layered solution |
+| `Splitty-API/` | .NET 10 REST API, PostgreSQL, layered solution |
 | `Splitty/` | SwiftUI iOS client |
 | `web/` | Astro landing page, privacy policy, terms and support, in the app's four languages |
 | `docker-compose.yml` | Postgres + API, both on the `postgres_network` bridge |
@@ -619,7 +619,8 @@ request's log events in Seq.
 
 ## Health and logs
 
-- `/healthz/livez` runs no check: the process answers. The Dockerfile's `HEALTHCHECK` curls it,
+- `/healthz/livez` runs no check: the process answers. The Dockerfile's `HEALTHCHECK` requests
+  it through `dotnet Splitty.API.dll healthcheck`, since the chiseled image has no shell or curl,
   so a wedged container restarts and a database outage does not.
 - `/healthz/readyz` also needs Postgres (`AddDbContextCheck`). 503 when a check fails. Point
   external uptime monitors here.

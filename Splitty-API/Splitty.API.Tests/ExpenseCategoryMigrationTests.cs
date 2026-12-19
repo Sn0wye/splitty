@@ -22,8 +22,7 @@ public sealed class ExpenseCategoryMigrationTests : IAsyncLifetime
     /// The migration immediately before the category column.
     private const string BeforeCategory = "Add_User_Avatar_Key";
 
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder()
-        .WithImage("postgres:16-alpine")
+    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:16-alpine")
         .Build();
 
     public Task InitializeAsync() => _postgres.StartAsync();

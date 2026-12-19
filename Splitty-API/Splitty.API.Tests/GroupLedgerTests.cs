@@ -153,9 +153,12 @@ public sealed class GroupLedgerTests(ApiFactory factory)
         Assert.Equal(-20m, await GuestNetAsync(host, group));
     }
 
+    // EF Core 10 sends the cleared value as a parameter, so the clear is told from the mark,
+    // which sets TRUE inline, by what it does not say.
     private static bool IsPendingClear(string sql) =>
         sql.Contains("UPDATE \"Group\"", StringComparison.Ordinal)
-        && sql.Contains("\"BalancesPending\" = FALSE", StringComparison.Ordinal);
+        && sql.Contains("\"BalancesPending\" = ", StringComparison.Ordinal)
+        && !sql.Contains("\"BalancesPending\" = TRUE", StringComparison.Ordinal);
 
     private static Task<decimal> GuestNetAsync(WebApplicationFactory<Program> host, GroupFixture group) =>
         host.UseDbAsync(db => db.Balance
