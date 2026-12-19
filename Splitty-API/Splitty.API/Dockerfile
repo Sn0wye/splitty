@@ -1,15 +1,13 @@
-﻿FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS base
-# The health check below, and Coolify's, run curl inside the container; the aspnet image ships
-# neither curl nor wget. Installed before USER drops root.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl \
-    && rm -rf /var/lib/apt/lists/*
+﻿# Chiseled: no shell, package manager or curl, so far fewer packages to carry CVEs. The -extra
+# variant keeps tzdata, which recurring expenses and stats need for IANA time zones, and ICU.
+# It already runs as the non-root app user.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled-extra AS base
 USER $APP_UID
 WORKDIR /app
 EXPOSE 8080
 EXPOSE 8081
 
-FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["Splitty.sln", "."]
@@ -31,7 +29,8 @@ FROM base AS final
 WORKDIR /app
 COPY --from=build /app/publish .
 # Liveness only: a database outage should not restart a container that cannot fix it.
-# The start period covers migrations, which run before Kestrel listens.
+# The start period covers migrations, which run before Kestrel listens. Exec form, as there
+# is no shell; the app probes itself (see the top of Program.cs).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-    CMD curl -fsS http://localhost:8080/healthz/livez || exit 1
+    CMD ["dotnet", "Splitty.API.dll", "healthcheck"]
 ENTRYPOINT ["dotnet", "Splitty.API.dll"]

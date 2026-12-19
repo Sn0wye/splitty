@@ -25,6 +25,22 @@ using Splitty.Service;
 using Splitty.Service.Interfaces;
 using Scalar.AspNetCore;
 
+// The Docker HEALTHCHECK. The chiseled image has no shell or curl, so the probe is this
+// assembly run a second time; it asks the running server and exits before building a host.
+if (args is ["healthcheck"])
+{
+    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+    try
+    {
+        using var response = await http.GetAsync("http://localhost:8080/healthz/livez");
+        return response.IsSuccessStatusCode ? 0 : 1;
+    }
+    catch (Exception)
+    {
+        return 1;
+    }
+}
+
 // Before CreateBuilder, so the file lands in the environment ahead of the configuration
 // providers reading it. `docker compose` supplies the same values through `env_file`.
 DotEnvFile.Load(Directory.GetCurrentDirectory());
