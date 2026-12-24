@@ -145,6 +145,7 @@ struct ExpenseDatePicker: View {
     /// the height that shows everything without scrolling.
     @State private var contentHeight: CGFloat?
     @State private var buttonHeight: CGFloat = 0
+    @State private var scrollPosition = ScrollPosition()
 
     var body: some View {
         ScrollView {
@@ -163,9 +164,14 @@ struct ExpenseDatePicker: View {
                     RepeatEndControl(
                         end: repeatEnd,
                         startDate: date,
-                        lastExpenseDate: lastExpenseDate,
-                        message: repeatEndMessage
+                        lastExpenseDate: lastExpenseDate
                     )
+
+                    // Under the control rather than in its row, which has no room for a
+                    // sentence next to the date.
+                    if let repeatEndMessage {
+                        ErrorNotice(message: repeatEndMessage)
+                    }
                 }
             }
             .padding([.horizontal, .top], 20)
@@ -178,6 +184,13 @@ struct ExpenseDatePicker: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
+        // At the largest text sizes the sheet has no room left to grow, and the message would
+        // land under the button.
+        .scrollPosition($scrollPosition)
+        .onChange(of: repeatEndMessage, initial: true) { _, message in
+            guard message != nil else { return }
+            withAnimation(.snappy) { scrollPosition.scrollTo(edge: .bottom) }
+        }
         // Pinned rather than scrolled: the sheet grows and shrinks from the top, so the
         // button stays where the thumb left it when Repeats or Ends comes and goes, and at
         // the largest text sizes the calendar scrolls behind it instead of pushing it off.
@@ -284,7 +297,6 @@ private struct RepeatEndControl: View {
     @Binding var end: RepeatEndDraft
     let startDate: Date
     let lastExpenseDate: Date?
-    let message: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -331,9 +343,11 @@ private struct RepeatEndControl: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.expenseForeground)
                         .contentTransition(.numericText(value: Double(end.count)))
-                    Text(caption)
-                        .font(.caption)
-                        .foregroundStyle(message == nil ? .secondary : Color.orange)
+                    if let caption {
+                        Text(caption)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .monospacedDigit()
                 .animation(.spring(duration: 0.3, bounce: 0), value: end.count)
@@ -352,10 +366,12 @@ private struct RepeatEndControl: View {
                         .foregroundStyle(Color.expenseForeground)
                     // The last expense, not the picked day: monthly from the 14th to the
                     // 20th of next year still lands on the 14th.
-                    Text(caption)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(message == nil ? .secondary : Color.orange)
+                    if let caption {
+                        Text(caption)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Spacer(minLength: 8)
@@ -375,12 +391,10 @@ private struct RepeatEndControl: View {
         }
     }
 
-    /// The day the last one lands on, or why the count cannot be saved.
-    private var caption: String {
-        if let message { return message }
-        guard let lastExpenseDate else { return " " }
-        return L10n.Repeat.lastOn(
-            lastExpenseDate.formatted(.dateTime.day().month(.abbreviated).year().inAppLanguage())
-        )
+    /// The day the last one lands on. Nil while the end cannot be saved.
+    private var caption: String? {
+        lastExpenseDate.map {
+            L10n.Repeat.lastOn($0.formatted(.dateTime.day().month(.abbreviated).year().inAppLanguage()))
+        }
     }
 }
