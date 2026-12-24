@@ -345,7 +345,7 @@ struct GroupRefreshTests {
         await canceled.value
 
         #expect(session.expenses.map(\.id) == [1])
-        #expect(session.errorMessage.isEmpty)
+        #expect(session.loadFailure == nil)
     }
 
     // A superseded refresh is control flow, not a failure the user should read about.
@@ -366,7 +366,7 @@ struct GroupRefreshTests {
         await first.value
 
         #expect(session.expenses.map(\.id) == [2])
-        #expect(session.errorMessage.isEmpty)
+        #expect(session.loadFailure == nil)
         #expect(session.balanceState(currentUserId: 1) == .settled)
     }
 }

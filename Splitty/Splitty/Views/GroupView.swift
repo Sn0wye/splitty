@@ -235,9 +235,7 @@ struct GroupView: View {
                     syncStatus
 
                     if let actionErrorMessage = session.actionErrorMessage {
-                        Text(actionErrorMessage)
-                            .foregroundColor(.red)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ErrorNotice(message: actionErrorMessage)
                             .padding(.horizontal, 20)
                             .padding(.bottom, 16)
                     }
@@ -368,12 +366,10 @@ struct GroupView: View {
 
     @ViewBuilder
     private var timeline: some View {
-        if !session.errorMessage.isEmpty {
-            Text(L10n.Group.error(session.errorMessage))
-                .foregroundColor(.red)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
-                .background(Color("card"))
+        if let failure = session.loadFailure {
+            LoadFailureView(failure: failure, title: L10n.Group.loadFailed) {
+                await session.refresh()
+            }
         } else if !session.hasLoadedExpenses {
             SplittyLoader(size: 32)
                 .frame(maxWidth: .infinity)
@@ -602,18 +598,12 @@ struct TimelineNoResults: View {
     let query: String
 
     var body: some View {
-        VStack(spacing: 6) {
-            Text(L10n.Group.noResults)
-                .font(.headline)
-                .foregroundStyle(Color("card-foreground"))
-            Text(L10n.Group.noResultsDetail(query))
-                .font(.subheadline)
-                .foregroundStyle(Color("muted-foreground"))
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 40)
+        EmptyStateView(
+            symbol: "magnifyingglass",
+            title: L10n.Group.noResults,
+            detail: L10n.Group.noResultsDetail(query)
+        ) {}
+        .padding(.bottom, 32)
         .accessibilityElement(children: .combine)
     }
 }

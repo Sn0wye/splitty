@@ -23,7 +23,8 @@ struct OverallSummary: Equatable {
 @MainActor
 class GroupsViewModel: ObservableObject {
     @Published var groups: [Group] = []
-    @Published var errorMessage: String?
+    /// Set only while there is no list to show; stays up during a retry, whose button spins.
+    @Published private(set) var failure: LoadFailure?
     @Published var isLoading = false
     /// When the list on screen was read, while it is this device's copy because the latest
     /// read failed. Nil once a read succeeds.
@@ -31,6 +32,11 @@ class GroupsViewModel: ObservableObject {
     /// When the list on screen was saved, shown only once a read fails.
     private var shownCopySavedAt: Date?
     private var prefetchTask: Task<Void, Never>?
+    private let fetchGroups: () async throws -> [Group]
+
+    init(fetchGroups: @escaping () async throws -> [Group] = { try await GroupService.shared.getGroups() }) {
+        self.fetchGroups = fetchGroups
+    }
 
     /// One net per currency, in the order the list first shows each. Amounts in different
     /// currencies are never added together (ADR 0007), and a currency that nets to zero is
@@ -90,11 +96,11 @@ class GroupsViewModel: ObservableObject {
             shownCopySavedAt = saved.savedAt
         }
         isLoading = true
-        errorMessage = nil
         defer { isLoading = false }
         do {
-            let loaded = try await GroupService.shared.getGroups()
+            let loaded = try await fetchGroups()
             groups = Group.recentFirst(loaded, recentlyOpened: recentlyOpened)
+            failure = nil
             savedAt = nil
             shownCopySavedAt = nil
             if let cache {
@@ -105,7 +111,7 @@ class GroupsViewModel: ObservableObject {
             if error.isCancellation { return }
             // The saved list is still the best answer there is; the banner says how old it is.
             if let shownCopySavedAt { savedAt = shownCopySavedAt }
-            if savedAt == nil || groups.isEmpty { errorMessage = error.localizedDescription }
+            failure = savedAt == nil || groups.isEmpty ? LoadFailure(error) : nil
         }
     }
 

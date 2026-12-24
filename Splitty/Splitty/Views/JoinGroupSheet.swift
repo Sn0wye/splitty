@@ -29,10 +29,7 @@ struct JoinGroupSheet: View {
                     inviteCodeField
 
                     if let errorMessage = viewModel.errorMessage {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .multilineTextAlignment(.center)
+                        ErrorNotice(message: errorMessage)
                             .frame(maxWidth: 320)
                     }
                 }
@@ -217,10 +214,7 @@ private struct InviteGroupPreview: View {
             Spacer()
 
             if let errorMessage = viewModel.errorMessage {
-                Text(errorMessage)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
+                ErrorNotice(message: errorMessage)
             }
 
             Button {

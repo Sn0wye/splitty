@@ -40,7 +40,7 @@ struct SettlementDetailView: View {
 
             if let errorMessage {
                 Section {
-                    Text(errorMessage).foregroundStyle(.red)
+                    ErrorNotice(message: errorMessage)
                 }
             }
 

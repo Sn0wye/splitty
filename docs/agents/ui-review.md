@@ -59,6 +59,7 @@ Screen names are the raw values of `ReviewScreen` in
 | `timelineEuros` | The timeline in a EUR group: amounts written `42,50 €`. |
 | `groupOpen` | The real Groups tab pushing the real group screen, over reads that take 1.2s. The first open shows the timeline loader under the seeded header; Back and opening it again shows the cached rows at once while the same read runs. The toolbar's search filters the timeline; its menu pushes Plans on sample installments. |
 | `groupOffline` | The same Groups tab and group screen with every read failing, as with no network. The group opens on the copy saved two hours ago, with an expense added offline waiting to send and an edit that met another member's edit of the same field; the banner opens Unsent changes. |
+| `groupUnreachable` | The same screens with every read failing and nothing saved: the group shows its header, and the could-not-reach state with Try again where the timeline goes. |
 | `charts` | The real Charts sheet; each range lands on different numbers after a short delay. |
 | `chartsFailed` | The first load fails; Try again succeeds. |
 | `chartsEmpty` | Charts for a group with no expenses. |

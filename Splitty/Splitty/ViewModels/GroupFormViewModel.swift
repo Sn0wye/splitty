@@ -77,9 +77,9 @@ class GroupFormViewModel: ObservableObject {
         }
     }
     
-    private static func message(for error: Error) -> String {
+    static func message(for error: Error) -> String {
         guard case APIError.httpError(let status, _) = error else {
-            return error.localizedDescription
+            return error.displayMessage
         }
         switch status {
         case 400: return L10n.GroupSettings.checkName

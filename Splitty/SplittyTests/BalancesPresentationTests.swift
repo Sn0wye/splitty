@@ -43,7 +43,7 @@ struct BalancesPresentationTests {
         source.summary = { _ in throw TestFailure() }
         let session = GroupSession(groupId: 7, dataSource: source)
         _ = try? await session.readSummary()
-        #expect(session.balanceState(currentUserId: 1) == .error("Could not load balances"))
+        #expect(session.balanceState(currentUserId: 1) == .failed(LoadFailure(TestFailure())))
     }
 
     @Test func pendingDoesNotChangeWhichRowsAppear() async {

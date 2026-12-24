@@ -31,7 +31,7 @@ enum BalancesDisplayState: Equatable {
     case loading
     case balances([BalanceRow])
     case settled
-    case error(String)
+    case failed(LoadFailure)
 
     var rows: [BalanceRow] {
         guard case .balances(let rows) = self else { return [] }

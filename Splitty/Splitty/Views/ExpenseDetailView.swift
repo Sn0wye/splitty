@@ -31,10 +31,7 @@ struct ExpenseDetailView: View {
                 section(splitHeader) { splitRows }
 
                 if let errorMessage {
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ErrorNotice(message: errorMessage)
                 }
             }
             .padding(.horizontal, 20)

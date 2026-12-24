@@ -73,8 +73,8 @@ struct GroupSettingsView: View {
                 .disabled(isLeaving)
             } footer: {
                 if let leaveErrorMessage {
-                    Text(leaveErrorMessage)
-                        .foregroundStyle(.red)
+                    ErrorNotice(message: leaveErrorMessage)
+                        .padding(.top, 12)
                 }
             }
         }
@@ -222,10 +222,7 @@ private struct MemberDetailSheet: View {
             }
 
             if let errorMessage {
-                Text(errorMessage)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
+                ErrorNotice(message: errorMessage)
             }
 
             Button(role: .destructive, action: remove) {

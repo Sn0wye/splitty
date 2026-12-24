@@ -40,6 +40,7 @@ struct OnboardingReviewView: View {
                     row(.timeline)
                     row(.groupOpen)
                     row(.groupOffline)
+                    row(.groupUnreachable)
                     row(.charts)
                     row(.chartsFailed)
                     row(.chartsEmpty)
@@ -138,6 +139,10 @@ struct OnboardingReviewView: View {
             ReviewGroupOpenView { selectedScreen = nil }
         case .groupOffline:
             ReviewGroupOpenView(makeAppState: ReviewSamples.offlineAppState) { selectedScreen = nil }
+        case .groupUnreachable:
+            ReviewGroupOpenView(makeAppState: {
+                AppState(groupSessions: GroupSessionStore(dataSource: { ReviewSamples.offlineGroup }))
+            }) { selectedScreen = nil }
         case .plans, .plansEmpty:
             ReviewPlansView(plans: screen == .plans ? ReviewSamples.plans : []) { selectedScreen = nil }
         case .settleUp:
@@ -222,6 +227,7 @@ enum ReviewScreen: String, CaseIterable, Identifiable {
     case timelineEuros
     case groupOpen
     case groupOffline
+    case groupUnreachable
     case charts
     case chartsFailed
     case chartsEmpty
@@ -251,6 +257,7 @@ enum ReviewScreen: String, CaseIterable, Identifiable {
         case .timelineEuros: "Timeline, euros"
         case .groupOpen: "Opening a group"
         case .groupOffline: "A group offline"
+        case .groupUnreachable: "A group offline, nothing saved"
         case .charts: "Charts"
         case .chartsFailed: "Charts, first load fails"
         case .chartsEmpty: "Charts, no expenses"
@@ -280,6 +287,7 @@ enum ReviewScreen: String, CaseIterable, Identifiable {
         case .timelineEuros: "eurosign"
         case .groupOpen: "arrow.right.square"
         case .groupOffline: "wifi.slash"
+        case .groupUnreachable: "wifi.exclamationmark"
         case .charts: "chart.pie"
         case .chartsFailed: "exclamationmark.triangle"
         case .chartsEmpty: "chart.pie.fill"

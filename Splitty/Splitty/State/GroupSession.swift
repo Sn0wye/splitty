@@ -44,10 +44,10 @@ final class GroupSession: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var hasLoadedExpenses = false
     private var hasCompletedInitialRead = false
-    @Published private(set) var errorMessage = ""
+    @Published private(set) var loadFailure: LoadFailure?
 
-    /// A failed delete belongs next to the list, not in place of it: `errorMessage` blanks
-    /// the timeline, which is the right shape for a load that failed and the wrong one for
+    /// A failed delete belongs next to the list, not in place of it: `loadFailure` takes
+    /// the timeline's place, which is the right shape for a load that failed and the wrong one for
     /// an action that did.
     @Published private(set) var actionErrorMessage: String?
 
@@ -139,7 +139,7 @@ final class GroupSession: ObservableObject {
     let groupId: Int
     private var initialLoad: Task<Void, Never>?
     private var finishedInitialLoad = false
-    @Published private(set) var summaryErrorMessage: String?
+    @Published private(set) var summaryFailure: LoadFailure?
 
     init(
         groupId: Int,
@@ -176,7 +176,7 @@ final class GroupSession: ObservableObject {
     /// follows.
     func balanceState(currentUserId: Int) -> BalancesDisplayState {
         if let displaySummary { return BalancesDisplayState(summary: displaySummary, currentUserId: currentUserId) }
-        if let summaryErrorMessage { return .error(summaryErrorMessage) }
+        if let summaryFailure { return .failed(summaryFailure) }
         return .loading
     }
 
@@ -276,7 +276,7 @@ final class GroupSession: ObservableObject {
             try await dataSource.requestBalanceRefresh(groupId)
             await refresh()
         } catch {
-            if !error.isCancellation { summaryErrorMessage = error.displayMessage }
+            if !error.isCancellation { summaryFailure = LoadFailure(error) }
         }
     }
 
@@ -440,47 +440,47 @@ final class GroupSession: ObservableObject {
         // Gather before publishing. If SwiftUI cancels its refresh task, none of a
         // three-request snapshot should replace the data already on screen.
         let loadedGroup: GroupDetail?
-        let groupError: String?
+        let groupError: LoadFailure?
         do {
             loadedGroup = try await groupResult
             groupError = nil
         } catch {
             if error.isCancellation { return nil }
             loadedGroup = nil
-            groupError = L10n.Group.failedToLoadGroup(error.localizedDescription)
+            groupError = LoadFailure(error)
         }
 
         let loadedExpenses: [Expense]?
-        let expensesError: String?
+        let expensesError: LoadFailure?
         do {
             loadedExpenses = try await expensesResult
             expensesError = nil
         } catch {
             if error.isCancellation { return nil }
             loadedExpenses = nil
-            expensesError = L10n.Group.failedToLoadExpenses(error.localizedDescription)
+            expensesError = LoadFailure(error)
         }
 
         let summary: GroupBalanceSummary?
-        let summaryError: String?
+        let summaryError: LoadFailure?
         do {
             summary = try await summaryResult
             summaryError = nil
         } catch {
             if error.isCancellation { return nil }
             summary = nil
-            summaryError = error.displayMessage
+            summaryError = LoadFailure(error)
         }
 
         // A newer load started while this one was in flight. Its snapshot is the current
         // one, and an older answer arriving late must not replace it.
         guard generation == loadGeneration, !Task.isCancelled else { return nil }
-        summaryErrorMessage = summaryError
+        summaryFailure = summaryError
         save(group: loadedGroup, expenses: loadedExpenses, summary: summary)
         if loadedExpenses == nil, let shownCopySavedAt { savedAt = shownCopySavedAt }
 
         // A failed background read cannot replace a timeline already on screen.
-        errorMessage = hasLoadedExpenses ? "" : (expensesError ?? (group == nil ? groupError : nil) ?? "")
+        loadFailure = hasLoadedExpenses ? nil : (expensesError ?? (group == nil ? groupError : nil))
 
         if let loadedExpenses {
             publishExpenses(loadedExpenses)
@@ -711,7 +711,7 @@ final class GroupSession: ObservableObject {
         }
         publishExpenses(PerformanceScenarios.timeline)
         if !hasLoadedExpenses { hasLoadedExpenses = true }
-        if !errorMessage.isEmpty { errorMessage = "" }
+        if loadFailure != nil { loadFailure = nil }
     }
 
     private func summary(force: Bool) async throws -> GroupBalanceSummary {
@@ -719,9 +719,9 @@ final class GroupSession: ObservableObject {
         let summary: GroupBalanceSummary
         do {
             summary = try await dataSource.summary(groupId)
-            summaryErrorMessage = nil
+            summaryFailure = nil
         } catch {
-            if !error.isCancellation { summaryErrorMessage = error.displayMessage }
+            if !error.isCancellation { summaryFailure = LoadFailure(error) }
             throw error
         }
         latestSummary = summary
@@ -742,7 +742,7 @@ final class GroupSession: ObservableObject {
         ) { [weak self] summary in
             guard let self, generation == balanceWatchGeneration else { return false }
             latestSummary = summary
-            summaryErrorMessage = nil
+            summaryFailure = nil
             return true
         }
         guard pendingCleared else { return }

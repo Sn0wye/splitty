@@ -23,8 +23,10 @@ struct InviteView: View {
             case .created(let code):
                 createdContent(code: code)
 
-            case .failed(let message):
-                failureContent(message: message)
+            case .failed(let failure):
+                LoadFailureView(failure: failure, title: L10n.Invite.createFailed, retry: createInvite)
+                    // The screen's own margins already hold it.
+                    .padding(.horizontal, -24)
             }
 
             Spacer(minLength: 24)
@@ -107,25 +109,6 @@ struct InviteView: View {
         reduceMotion ? nil : .easeOut(duration: 0.16)
     }
 
-    private func failureContent(message: String) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.largeTitle)
-                .foregroundStyle(.secondary)
-
-            Text(message)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.red)
-
-            Button {
-                Task { await createInvite() }
-            } label: {
-                Text(L10n.Common.tryAgain)
-            }
-            .buttonStyle(.borderedProminent)
-        }
-    }
-
     @MainActor
     private func createInvite() async {
         state = .loading
@@ -134,10 +117,9 @@ struct InviteView: View {
             let invite = try await GroupService.shared.createInvite(groupId: groupId)
             state = .created(code: invite.code)
         } catch is CancellationError {
-            state = .failed(message: L10n.Invite.interrupted)
+            state = .failed(LoadFailure(message: L10n.Invite.interrupted))
         } catch {
-            let message = (error as? APIError)?.displayMessage ?? error.localizedDescription
-            state = .failed(message: message)
+            state = .failed(LoadFailure(error))
         }
     }
 }
@@ -146,7 +128,7 @@ private enum CreationState {
     case idle
     case loading
     case created(code: String)
-    case failed(message: String)
+    case failed(LoadFailure)
 }
 
 enum InviteShareText {

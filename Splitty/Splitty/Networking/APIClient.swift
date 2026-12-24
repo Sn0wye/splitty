@@ -223,7 +223,7 @@ enum APIError: Error, LocalizedError {
         case .httpError(409, _): return L10n.Errors.outstandingBalance
         case .httpError(let status, _): return L10n.Errors.status(status)
         case .networkError: return L10n.Errors.network
-        default: return errorDescription ?? L10n.Errors.generic
+        default: return L10n.Errors.generic
         }
     }
 
