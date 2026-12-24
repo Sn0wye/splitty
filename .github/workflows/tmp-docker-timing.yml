@@ -1,0 +1,30 @@
+# Temporary: measures the image build with and without the layer cache. Never pushes or deploys.
+name: Docker timing (temporary)
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        cache: [gha, none]
+        attempt: [1, 2]
+    name: ${{ matrix.cache }} ${{ matrix.attempt }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # A deploy always follows a source change, so the publish layer never hits.
+      - run: echo "// ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.attempt }}" >> Splitty-API/Splitty.API/Program.cs
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: ./Splitty-API
+          file: Splitty-API/Splitty.API/Dockerfile
+          push: false
+          platforms: linux/arm64
+          cache-from: ${{ matrix.cache == 'gha' && 'type=gha' || '' }}
+          cache-to: ${{ matrix.cache == 'gha' && 'type=gha,mode=max' || '' }}
