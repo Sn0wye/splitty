@@ -49,7 +49,7 @@ jobs:
       # build context is Splitty-API rather than the repository root.
       # No layer cache on purpose: fetching the SDK and packages from the Actions
       # cache takes longer than pulling and restoring them, and exporting it added
-      # 10 to 50 seconds before the deploy.
+      # 10 to 70 seconds before the deploy.
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
