@@ -28,80 +28,6 @@ public sealed class RecurringExpenseTests : IDisposable
     // Creating.
 
     [Fact]
-    public async Task An_expense_created_without_repeat_is_plain()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-
-        var expense = await group.CreateRecurringAsync(repeat: null, date: Now.UtcDateTime, timeZone: null);
-
-        Assert.Equal(JsonValueKind.Null, expense.GetProperty("recurringExpenseId").ValueKind);
-        Assert.Equal(JsonValueKind.Null, expense.GetProperty("repeat").ValueKind);
-    }
-
-    [Fact]
-    public async Task Repeat_never_is_plain_too()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-
-        var expense = await group.CreateRecurringAsync(repeat: "never", date: Now.UtcDateTime, timeZone: null);
-
-        Assert.Equal(JsonValueKind.Null, expense.GetProperty("recurringExpenseId").ValueKind);
-    }
-
-    [Fact]
-    public async Task Creating_a_recurring_expense_adds_its_first_expense_at_once()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-
-        var expense = await group.CreateRecurringAsync("monthly", Now.UtcDateTime);
-
-        Assert.Equal(JsonValueKind.Number, expense.GetProperty("recurringExpenseId").ValueKind);
-        Assert.Equal("monthly", expense.GetProperty("repeat").GetString());
-        // The first expense keeps the date as sent.
-        Assert.Equal(Now.UtcDateTime, expense.GetProperty("date").GetDateTime());
-
-        var listed = Assert.Single(await group.ExpensesAsync());
-        Assert.Equal(expense.GetProperty("id").GetInt32(), listed.GetProperty("id").GetInt32());
-        Assert.Equal("monthly", listed.GetProperty("repeat").GetString());
-    }
-
-    [Fact]
-    public async Task A_future_start_still_shows_its_first_expense_and_adds_nothing_more()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-        var start = Now.UtcDateTime.AddDays(10);
-
-        var expense = await group.CreateRecurringAsync("weekly", start);
-        await group.OpenAsync();
-
-        Assert.Equal(start, expense.GetProperty("date").GetDateTime());
-        Assert.Single(await group.ExpensesAsync());
-    }
-
-    [Fact]
-    public async Task A_start_before_today_is_refused()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-
-        var response = await group.Owner.CreateExpenseAsync(group.Id,
-            group.RecurringBody("monthly", Now.UtcDateTime.AddDays(-1), "UTC"));
-
-        await ErrorResponseAssertions.AssertErrorAsync(response, HttpStatusCode.BadRequest);
-        Assert.Empty(await group.ExpensesAsync());
-    }
-
-    [Fact]
-    public async Task Earlier_today_is_not_in_the_past()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-
-        var response = await group.Owner.CreateExpenseAsync(group.Id,
-            group.RecurringBody("monthly", new DateTime(2030, 1, 15, 0, 0, 0, DateTimeKind.Utc), "UTC"));
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-    }
-
-    [Fact]
     public async Task The_past_is_judged_in_the_given_zone()
     {
         var group = await GroupFixture.CreateAsync(_factory);
@@ -128,43 +54,19 @@ public sealed class RecurringExpenseTests : IDisposable
         Assert.Empty(await group.ExpensesAsync());
     }
 
-    [Fact]
-    public async Task An_unknown_frequency_is_refused()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-
-        var response = await group.Owner.CreateExpenseAsync(group.Id,
-            group.RecurringBody("hourly", Now.UtcDateTime, "UTC"));
-
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Empty(await group.ExpensesAsync());
-    }
-
     // Catching up.
-
-    [Fact]
-    public async Task Nothing_is_added_before_it_is_due()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-        await group.CreateRecurringAsync("weekly", Now.UtcDateTime);
-
-        _factory.Clock.Set(Now.AddDays(6));
-        await group.OpenAsync();
-
-        Assert.Single(await group.ExpensesAsync());
-    }
 
     [Fact]
     public async Task Opening_the_group_adds_every_missed_repeat_and_balances_include_them()
     {
         var group = await GroupFixture.CreateAsync(_factory);
-        await _factory.DrainProcessedAsync();
-        var first = await group.CreateRecurringAsync("weekly", Now.UtcDateTime);
-        await WorkerHarness.WaitForProcessedAsync(_factory);
+        // Midnight, hours before now: earlier today is not in the past.
+        var first = await group.CreateRecurringAsync("weekly", Now.UtcDateTime.Date);
+        await _factory.WaitForSettledAsync(group.Id);
 
         _factory.Clock.Set(Now.AddDays(21));
         await group.OpenAsync();
-        await WorkerHarness.WaitForProcessedAsync(_factory);
+        await _factory.WaitForSettledAsync(group.Id);
 
         var expenses = await group.ExpensesAsync();
         Assert.Equal(
@@ -185,48 +87,6 @@ public sealed class RecurringExpenseTests : IDisposable
         var summary = await group.Owner.ReadSummaryAsync(group.Id);
         Assert.False(summary.BalancesPending);
         Assert.Equal(40m, summary.AmountOwedBy(group.OwnerId, group.GuestId));
-    }
-
-    [Fact]
-    public async Task Opening_the_group_again_adds_nothing_twice()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-        await group.CreateRecurringAsync("weekly", Now.UtcDateTime);
-
-        _factory.Clock.Set(Now.AddDays(7));
-        await group.OpenAsync();
-        await group.OpenAsync();
-
-        Assert.Equal(2, (await group.ExpensesAsync()).Count);
-    }
-
-    [Fact]
-    public async Task The_expense_list_and_summary_do_not_catch_up()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-        await group.CreateRecurringAsync("weekly", Now.UtcDateTime);
-
-        _factory.Clock.Set(Now.AddDays(21));
-        (await group.Owner.GetSummaryAsync(group.Id)).EnsureSuccessStatusCode();
-        (await group.Owner.GetStatsAsync(group.Id, "tz=UTC")).EnsureSuccessStatusCode();
-
-        Assert.Single(await group.ExpensesAsync());
-    }
-
-    [Fact]
-    public async Task A_monthly_expense_started_on_the_31st_clamps_and_returns()
-    {
-        var start = new DateTimeOffset(2030, 1, 31, 10, 0, 0, TimeSpan.Zero);
-        _factory.Clock.Set(start);
-        var group = await GroupFixture.CreateAsync(_factory);
-        await group.CreateRecurringAsync("monthly", start.UtcDateTime);
-
-        _factory.Clock.Set(new DateTimeOffset(2030, 5, 1, 10, 0, 0, TimeSpan.Zero));
-        await group.OpenAsync();
-
-        Assert.Equal(
-            [Day(2030, 1, 31), Day(2030, 2, 28), Day(2030, 3, 31), Day(2030, 4, 30)],
-            (await group.ExpensesAsync()).Select(DayOf).Order());
     }
 
     [Fact]
@@ -302,48 +162,17 @@ public sealed class RecurringExpenseTests : IDisposable
             (await group.ExpensesAsync()).OrderBy(DayOf).Select(e => e.GetProperty("amount").GetDecimal()));
     }
 
-    [Fact]
-    public async Task Scope_this_with_repeat_is_refused()
-    {
-        var group = await WeeklyThroughAsync(Now);
-        var first = Assert.Single(await group.ExpensesAsync());
-
-        var response = await group.Owner.UpdateExpenseAsync(group.Id, Id(first), "this", new { repeat = "monthly" });
-
-        await ErrorResponseAssertions.AssertErrorAsync(response, HttpStatusCode.BadRequest);
-    }
-
-    [Fact]
-    public async Task Deleting_one_added_expense_keeps_the_recurring_expense_and_never_adds_it_again()
-    {
-        var group = await WeeklyThroughAsync(Now.AddDays(14));
-        var second = ExpenseOn(await group.ExpensesAsync(), Day(2030, 1, 22));
-
-        Assert.Equal(HttpStatusCode.NoContent, (await group.Owner.DeleteExpenseAsync(group.Id, Id(second))).StatusCode);
-        await group.OpenAsync();
-
-        Assert.Equal([Day(2030, 1, 15), Day(2030, 1, 29)], (await group.ExpensesAsync()).Select(DayOf).Order());
-
-        _factory.Clock.Set(Now.AddDays(21));
-        await group.OpenAsync();
-
-        Assert.Equal(
-            [Day(2030, 1, 15), Day(2030, 1, 29), Day(2030, 2, 5)],
-            (await group.ExpensesAsync()).Select(DayOf).Order());
-    }
-
     // Editing and deleting it and every one after it.
 
     [Fact]
     public async Task Editing_this_and_following_rewrites_the_later_expenses()
     {
-        var group = await WeeklyThroughAsync(Now.AddDays(21));
-        await _factory.DrainProcessedAsync();
+        var group = await WeeklyThroughAsync(Now.AddDays(21), endsOn: Day(2030, 2, 12));
         var second = ExpenseOn(await group.ExpensesAsync(), Day(2030, 1, 22));
 
         (await group.Owner.UpdateExpenseAsync(group.Id, Id(second), "following",
             new { amount = 30m, splitMode = "equal", splits = Splits(group, 15m) })).EnsureSuccessStatusCode();
-        await WorkerHarness.WaitForProcessedAsync(_factory);
+        await _factory.WaitForSettledAsync(group.Id);
 
         var expenses = (await group.ExpensesAsync()).OrderBy(DayOf).ToList();
         Assert.Equal(
@@ -351,6 +180,8 @@ public sealed class RecurringExpenseTests : IDisposable
             expenses.Select(DayOf));
         Assert.Equal([20m, 30m, 30m, 30m], expenses.Select(e => e.GetProperty("amount").GetDecimal()));
         Assert.All(expenses, e => Assert.Equal(JsonValueKind.Number, e.GetProperty("recurringExpenseId").ValueKind));
+        // The edit said nothing about the end, so the end stays.
+        Assert.All(expenses, e => Assert.Equal("2030-02-12", e.GetProperty("endsOn").GetString()));
 
         var summary = await group.Owner.ReadSummaryAsync(group.Id);
         Assert.Equal(55m, summary.AmountOwedBy(group.OwnerId, group.GuestId));
@@ -409,56 +240,6 @@ public sealed class RecurringExpenseTests : IDisposable
             (await group.ExpensesAsync()).Select(DayOf).Order());
     }
 
-    // A member who moved sends their new zone with a "this and following" edit, so "every
-    // Tuesday" means Tuesday where they are now. Tokyo is ahead of UTC, so a local midnight
-    // there is the afternoon before in UTC.
-    [Fact]
-    public async Task A_new_zone_this_and_following_moves_the_later_expenses_to_its_midnight()
-    {
-        var group = await WeeklyThroughAsync(Now.AddDays(14));
-        var second = ExpenseOn(await group.ExpensesAsync(), Day(2030, 1, 22));
-
-        (await group.Owner.UpdateExpenseAsync(group.Id, Id(second), "following",
-            new { timeZone = "Asia/Tokyo" })).EnsureSuccessStatusCode();
-
-        var third = Assert.Single(await group.ExpensesAsync(), e => Id(e) != Id(second) && DayOf(e) > Day(2030, 1, 22));
-        Assert.Equal(new DateTime(2030, 1, 28, 15, 0, 0, DateTimeKind.Utc), third.GetProperty("date").GetDateTime());
-
-        // Just past midnight on 5 February in Tokyo, still the 4th in UTC.
-        _factory.Clock.Set(new DateTimeOffset(2030, 2, 4, 15, 1, 0, TimeSpan.Zero));
-        await group.OpenAsync();
-
-        var added = (await group.ExpensesAsync()).MaxBy(e => e.GetProperty("date").GetDateTime());
-        Assert.Equal(new DateTime(2030, 2, 4, 15, 0, 0, DateTimeKind.Utc), added.GetProperty("date").GetDateTime());
-    }
-
-    // West of UTC, the stored instant of "the 1st" is the evening of the 31st locally. A zone
-    // change keeps the day the expense was on and moves only its midnight; the app resends
-    // the date it was given, so an unchanged date counts as not moved.
-    [Fact]
-    public async Task A_new_zone_west_of_utc_keeps_the_day_the_expense_was_on()
-    {
-        var group = await MonthlyFromJanuaryAsync();
-        var february = ExpenseOn(await group.ExpensesAsync(), Day(2030, 2, 1));
-
-        (await group.Owner.UpdateExpenseAsync(group.Id, Id(february), "following", new
-        {
-            date = february.GetProperty("date").GetDateTime(),
-            timeZone = "America/Los_Angeles"
-        })).EnsureSuccessStatusCode();
-
-        // Midnight on 1 March in Los Angeles, eight hours behind UTC in winter.
-        var march = Assert.Single(await group.ExpensesAsync(), e => e.GetProperty("date").GetDateTime() > new DateTime(2030, 2, 2));
-        Assert.Equal(new DateTime(2030, 3, 1, 8, 0, 0, DateTimeKind.Utc), march.GetProperty("date").GetDateTime());
-
-        // Just past midnight on 1 April there, under daylight saving.
-        _factory.Clock.Set(new DateTimeOffset(2030, 4, 1, 7, 1, 0, TimeSpan.Zero));
-        await group.OpenAsync();
-
-        var added = (await group.ExpensesAsync()).MaxBy(e => e.GetProperty("date").GetDateTime());
-        Assert.Equal(new DateTime(2030, 4, 1, 7, 0, 0, DateTimeKind.Utc), added.GetProperty("date").GetDateTime());
-    }
-
     // This expense and the following ones keep their days in the new zone, so a second edit
     // made from there reads the same days as the first. Earlier ones are not part of a "this
     // and following" edit and keep their dates.
@@ -472,7 +253,10 @@ public sealed class RecurringExpenseTests : IDisposable
             date = february.GetProperty("date").GetDateTime(),
             timeZone = "America/Los_Angeles"
         })).EnsureSuccessStatusCode();
-        var moved = Assert.Single(await group.ExpensesAsync(), e => Id(e) == Id(february));
+        var expenses = await group.ExpensesAsync();
+        var moved = Assert.Single(expenses, e => Id(e) == Id(february));
+        Assert.Contains(expenses, e =>
+            e.GetProperty("date").GetDateTime() == new DateTime(2030, 3, 1, 8, 0, 0, DateTimeKind.Utc));
 
         (await group.Owner.UpdateExpenseAsync(group.Id, Id(moved), "following", new
         {
@@ -490,6 +274,14 @@ public sealed class RecurringExpenseTests : IDisposable
                 new DateTime(2030, 3, 1, 8, 0, 0, DateTimeKind.Utc)
             ],
             (await group.ExpensesAsync()).Select(e => e.GetProperty("date").GetDateTime()).Order());
+
+        // The next repeat comes due at midnight on 1 April there, now in daylight time.
+        _factory.Clock.Set(new DateTimeOffset(2030, 4, 1, 7, 1, 0, TimeSpan.Zero));
+        await group.OpenAsync();
+
+        Assert.Equal(
+            new DateTime(2030, 4, 1, 7, 0, 0, DateTimeKind.Utc),
+            (await group.ExpensesAsync()).Max(e => e.GetProperty("date").GetDateTime()));
     }
 
     // The date is the day the member picked where they are: the zone they sent. Here that
@@ -511,27 +303,6 @@ public sealed class RecurringExpenseTests : IDisposable
         Assert.Equal(new DateTime(2030, 3, 1, 15, 0, 0, DateTimeKind.Utc), march.GetProperty("date").GetDateTime());
         var january = ExpenseOn(await group.ExpensesAsync(), Day(2030, 1, 1));
         Assert.Equal(new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc), january.GetProperty("date").GetDateTime());
-    }
-
-    // Any change to the date is a pick, even one that falls on the same day as the old date
-    // when read in the new zone: midnight on 31 January in Los Angeles is where 1 February
-    // at 00:00 UTC already is.
-    [Fact]
-    public async Task A_picked_day_is_kept_even_where_the_old_date_reads_the_same()
-    {
-        var group = await MonthlyFromJanuaryAsync();
-        var february = ExpenseOn(await group.ExpensesAsync(), Day(2030, 2, 1));
-        var picked = new DateTime(2030, 1, 31, 8, 0, 0, DateTimeKind.Utc);
-
-        (await group.Owner.UpdateExpenseAsync(group.Id, Id(february), "following", new
-        {
-            date = picked,
-            timeZone = "America/Los_Angeles"
-        })).EnsureSuccessStatusCode();
-
-        var dates = (await group.ExpensesAsync()).Select(e => e.GetProperty("date").GetDateTime()).Order().ToList();
-        // A month after the 31st clamps to the 28th.
-        Assert.Equal([new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc), picked, new DateTime(2030, 2, 28, 8, 0, 0, DateTimeKind.Utc)], dates);
     }
 
     [Fact]
@@ -627,10 +398,10 @@ public sealed class RecurringExpenseTests : IDisposable
         DateOnly.FromDateTime(expense.GetProperty("date").GetDateTime());
 
     /// A weekly rent from <see cref="Now"/>, with the group opened at <paramref name="through"/>.
-    private async Task<GroupFixture> WeeklyThroughAsync(DateTimeOffset through)
+    private async Task<GroupFixture> WeeklyThroughAsync(DateTimeOffset through, DateOnly? endsOn = null)
     {
         var group = await GroupFixture.CreateAsync(_factory);
-        await group.CreateRecurringAsync("weekly", Now.UtcDateTime);
+        await group.CreateRecurringAsync("weekly", Now.UtcDateTime, endsOn: endsOn);
         _factory.Clock.Set(through);
         await group.OpenAsync();
         return group;

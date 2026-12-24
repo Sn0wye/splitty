@@ -79,8 +79,8 @@ jobs:
         # Below the job timeout so a hang fails this step and results still upload.
         timeout-minutes: 8
         run: |
-          first='SeedTests MoneyMutationRecomputationTests TransactionDrainTests OfflineWriteTests'
-          second='RecurringExpenseTests InstallmentTests SimplifiedDebtTests GroupStatsTests SettlementEditTests SplitModeTests AccountClosureTests'
+          first='GroupStatsTests SimplifiedDebtTests GroupLedgerTests GroupProjectionTests ProfileTests InviteMetadataTests RefreshTokenTests GroupResponseContractTests'
+          second='InstallmentTests AccountClosureTests RecurringExpenseMembershipTests ExpenseReadAndDeleteTests BalanceRecomputationTests SettlementBoundsTests GroupReadTests ExpenseSplitIdentityTests'
 
           # filter <operator> <separator> <class>...
           filter() {

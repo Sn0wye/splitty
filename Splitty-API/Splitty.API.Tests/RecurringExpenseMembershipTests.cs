@@ -48,11 +48,10 @@ public sealed class RecurringExpenseMembershipTests : IDisposable
     public async Task Leaving_catches_up_first_so_a_due_repeat_still_counts()
     {
         var group = await GroupFixture.CreateAsync(_factory);
-        await _factory.DrainProcessedAsync();
         await group.CreateRecurringAsync("weekly", Now.UtcDateTime, paidBy: group.OwnerId, participants: [group.OwnerId, group.GuestId]);
-        await WorkerHarness.WaitForProcessedAsync(_factory);
+        await _factory.WaitForSettledAsync(group.Id);
         await group.SettleAsync(10m);
-        await WorkerHarness.WaitForProcessedAsync(_factory);
+        await _factory.WaitForSettledAsync(group.Id);
 
         _factory.Clock.Set(Now.AddDays(7));
         var refused = await group.Guest.LeaveGroupAsync(group.Id);
@@ -91,7 +90,7 @@ public sealed class RecurringExpenseMembershipTests : IDisposable
         Assert.Contains("recalculated", error.Message);
 
         gate.Release();
-        await WorkerHarness.WaitForProcessedAsync(gated);
+        await gated.WaitForSettledAsync(group.Id);
 
         Assert.Equal(HttpStatusCode.NoContent, (await guest.LeaveGroupAsync(group.Id)).StatusCode);
     }
@@ -100,11 +99,10 @@ public sealed class RecurringExpenseMembershipTests : IDisposable
     public async Task Leaving_ends_the_recurring_expenses_the_member_shares_in()
     {
         var group = await GroupFixture.CreateAsync(_factory);
-        await _factory.DrainProcessedAsync();
         await group.CreateRecurringAsync("weekly", Now.UtcDateTime, paidBy: group.OwnerId, participants: [group.OwnerId, group.GuestId]);
-        await WorkerHarness.WaitForProcessedAsync(_factory);
+        await _factory.WaitForSettledAsync(group.Id);
         await group.SettleAsync(10m);
-        await WorkerHarness.WaitForProcessedAsync(_factory);
+        await _factory.WaitForSettledAsync(group.Id);
 
         Assert.Equal(HttpStatusCode.NoContent, (await group.Guest.LeaveGroupAsync(group.Id)).StatusCode);
 
@@ -120,10 +118,9 @@ public sealed class RecurringExpenseMembershipTests : IDisposable
     public async Task Removing_a_member_ends_the_recurring_expenses_they_pay_for()
     {
         var group = await GroupFixture.CreateAsync(_factory);
-        await _factory.DrainProcessedAsync();
         // The guest pays for themselves alone, so they never owe anyone.
         await group.CreateRecurringAsync("weekly", Now.UtcDateTime, paidBy: group.GuestId, participants: [group.GuestId]);
-        await WorkerHarness.WaitForProcessedAsync(_factory);
+        await _factory.WaitForSettledAsync(group.Id);
 
         Assert.Equal(HttpStatusCode.NoContent, (await group.Owner.RemoveMemberAsync(group.Id, group.GuestId)).StatusCode);
 
@@ -138,16 +135,15 @@ public sealed class RecurringExpenseMembershipTests : IDisposable
     public async Task Deleting_an_account_adds_the_due_repeat_first_then_ends_their_recurring_expenses()
     {
         var group = await GroupFixture.CreateAsync(_factory);
-        await _factory.DrainProcessedAsync();
         await group.CreateRecurringAsync("weekly", Now.UtcDateTime, paidBy: group.OwnerId, participants: [group.OwnerId, group.GuestId]);
         await group.CreateRecurringAsync("weekly", Now.UtcDateTime, paidBy: group.GuestId, participants: [group.GuestId]);
-        await WorkerHarness.WaitForProcessedAsync(_factory, count: 2);
+        await _factory.WaitForSettledAsync(group.Id);
         await group.SettleAsync(10m);
-        await WorkerHarness.WaitForProcessedAsync(_factory);
+        await _factory.WaitForSettledAsync(group.Id);
 
         _factory.Clock.Set(Now.AddDays(7));
         Assert.Equal(HttpStatusCode.NoContent, (await group.Guest.DeleteAccountAsync()).StatusCode);
-        await WorkerHarness.WaitForProcessedAsync(_factory);
+        await _factory.WaitForSettledAsync(group.Id);
 
         // Both due repeats were added, and the one the tombstone shares in left it owing,
         // so it keeps its membership to carry that.
@@ -159,19 +155,6 @@ public sealed class RecurringExpenseMembershipTests : IDisposable
         await group.OpenAsync();
 
         Assert.Equal(4, (await group.ExpensesAsync()).Count);
-    }
-
-    [Fact]
-    public async Task Deactivating_leaves_recurring_expenses_running()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-        await group.CreateRecurringAsync("weekly", Now.UtcDateTime, paidBy: group.GuestId, participants: [group.OwnerId, group.GuestId]);
-
-        (await group.Guest.DeactivateAccountAsync()).EnsureSuccessStatusCode();
-        _factory.Clock.Set(Now.AddDays(7));
-        await group.OpenAsync();
-
-        Assert.Equal(2, (await group.ExpensesAsync()).Count);
     }
 
     // Helpers.

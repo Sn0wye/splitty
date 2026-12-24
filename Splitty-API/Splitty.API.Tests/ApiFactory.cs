@@ -4,7 +4,6 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Splitty.Background;
 using Splitty.Infrastructure;
 using Splitty.Service.Interfaces;
 using Testcontainers.PostgreSql;
@@ -36,11 +35,6 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 
     /// The clock the host reads, so a test can move it past due days.
     public TestClock Clock => Services.GetRequiredService<TestClock>();
-
-    public async Task WaitForProcessedAsync(CancellationToken cancellationToken = default)
-    {
-        await Services.GetRequiredService<TransactionProcessedSignal>().WaitAsync(cancellationToken);
-    }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {

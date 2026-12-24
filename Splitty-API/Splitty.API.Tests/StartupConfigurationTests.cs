@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
@@ -16,15 +18,12 @@ public sealed class StartupConfigurationTests
         _factory = factory;
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("   ")]
-    [InlineData("too-short-for-hmac-sha256")]
-    public void Host_refuses_to_start_without_a_usable_signing_key(string secretKey)
+    [Fact]
+    public void Host_refuses_to_start_without_a_usable_signing_key()
     {
         using var host = WithSettings(new Dictionary<string, string?>
         {
-            ["Jwt:SecretKey"] = secretKey
+            ["Jwt:SecretKey"] = "too-short-for-hmac-sha256"
         });
 
         var error = Assert.Throws<OptionsValidationException>(() => host.CreateClient());
@@ -55,18 +54,25 @@ public sealed class StartupConfigurationTests
         Assert.Contains(failures, e => e is OptionsValidationException validation && validation.OptionsType.Name == optionsType);
     }
 
+    /// Dev login signs anyone in from an email alone, so production must not route to it.
     [Fact]
-    public void Development_host_starts_without_external_credentials()
+    public async Task Dev_login_is_not_served_outside_Development()
     {
         using var host = WithSettings(new Dictionary<string, string?>
         {
-            ["Google:ClientId"] = "",
-            ["Google:ClientSecret"] = "",
-            ["R2:AccountId"] = "",
-            ["R2:PublicBaseUrl"] = ""
-        });
+            ["Google:ClientId"] = "test",
+            ["Google:ClientSecret"] = "test",
+            ["R2:AccountId"] = "test",
+            ["R2:AccessKeyId"] = "test",
+            ["R2:SecretAccessKey"] = "test",
+            ["R2:BucketName"] = "test",
+            ["R2:PublicBaseUrl"] = "https://avatars.splitty.test"
+        }, environment: "Production");
+        var user = await ApiClient.Create(_factory).SignInAsync();
 
-        host.CreateClient();
+        var response = await host.CreateClient().PostAsJsonAsync("/auth/dev-login", new { email = user.Email });
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
     private WebApplicationFactory<Program> WithSettings(

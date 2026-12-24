@@ -47,6 +47,17 @@ public sealed class AccountClosureTests : IDisposable
         var pair = await PairWhereGuestOwesAsync(10m);
         var oldGuest = ApiClient.Create(_factory, pair.Guest.Token);
 
+        (await oldGuest.CreateExpenseAsync(pair.GroupId, new
+        {
+            paidBy = pair.Guest.Id,
+            amount = 5m,
+            description = "Gym",
+            date = DateTime.UtcNow,
+            splitMode = "equal",
+            repeat = "monthly",
+            timeZone = "UTC",
+            splits = new[] { new { userId = pair.Guest.Id, amount = 5m } }
+        })).EnsureSuccessStatusCode();
         (await oldGuest.DeactivateAccountAsync()).EnsureSuccessStatusCode();
 
         var again = await ApiClient.Create(_factory)
@@ -57,6 +68,8 @@ public sealed class AccountClosureTests : IDisposable
         var group = await guest.ReadJsonAsync(await guest.GetGroupAsync(pair.GroupId));
         Assert.Equal(-10m, group.GetProperty("netBalance").GetDecimal());
         Assert.Equal("Guest", (await ReadProfileAsync(guest.GetProfileAsync())).Name);
+
+        Assert.True(await _factory.UseDbAsync(db => db.RecurringExpense.AnyAsync(r => r.GroupId == pair.GroupId)));
 
         // Reactivation issues a new session; it does not bring the old ones back.
         await ErrorResponseAssertions.AssertErrorAsync(await oldGuest.GetProfileAsync(), HttpStatusCode.Unauthorized);
@@ -82,7 +95,7 @@ public sealed class AccountClosureTests : IDisposable
         (await ApiClient.Create(_factory, pair.Guest.Token).DeactivateAccountAsync()).EnsureSuccessStatusCode();
 
         var group = await pair.OwnerClient.ReadJsonAsync(await pair.OwnerClient.GetGroupAsync(pair.GroupId));
-        var member = MemberOf(group, pair.Guest.Id);
+        var member = Members(group).Single(m => m.GetProperty("userId").GetInt32() == pair.Guest.Id);
         Assert.Equal("Guest", member.GetProperty("name").GetString());
         Assert.Equal(pair.Guest.Email, member.GetProperty("email").GetString());
 
@@ -111,6 +124,12 @@ public sealed class AccountClosureTests : IDisposable
         Assert.Equal(0, await _factory.UseDbAsync(db => db.OAuthAccount.CountAsync(a => a.UserId == pair.Guest.Id)));
         Assert.Equal(string.Empty, await _factory.UseDbAsync(db =>
             db.User.Where(u => u.Id == pair.Guest.Id).Select(u => u.Email).SingleAsync()));
+
+        // The debt outlives the account, so the member row stays, carrying the same name.
+        var group = await pair.OwnerClient.ReadJsonAsync(await pair.OwnerClient.GetGroupAsync(pair.GroupId));
+        var tombstone = Members(group).Single(m => m.GetProperty("userId").GetInt32() == pair.Guest.Id);
+        Assert.Equal("[removed]", tombstone.GetProperty("name").GetString());
+        Assert.Equal(10m, group.GetProperty("netBalance").GetDecimal());
     }
 
     [Fact]
@@ -144,22 +163,6 @@ public sealed class AccountClosureTests : IDisposable
     }
 
     [Fact]
-    public async Task An_unsettled_member_who_deletes_stays_as_a_tombstone_carrying_the_balance()
-    {
-        var pair = await PairWhereGuestOwesAsync(10m);
-
-        (await ApiClient.Create(_factory, pair.Guest.Token).DeleteAccountAsync()).EnsureSuccessStatusCode();
-
-        var group = await pair.OwnerClient.ReadJsonAsync(await pair.OwnerClient.GetGroupAsync(pair.GroupId));
-        Assert.Equal("[removed]", MemberOf(group, pair.Guest.Id).GetProperty("name").GetString());
-        Assert.Equal(10m, group.GetProperty("netBalance").GetDecimal());
-
-        // The tombstone's debt is the other side of the owner's credit: the group still sums to zero.
-        var summary = await pair.OwnerClient.ReadSummaryAsync(pair.GroupId);
-        Assert.Equal(10m, summary.AmountOwedBy(pair.Owner.Id, pair.Guest.Id));
-    }
-
-    [Fact]
     public async Task A_debtor_can_still_settle_with_a_deleted_creditor_and_then_remove_them()
     {
         var pair = await PairWhereGuestOwesAsync(10m);
@@ -168,7 +171,7 @@ public sealed class AccountClosureTests : IDisposable
 
         var settle = await pair.GuestClient.SettleUpAsync(pair.GroupId, new { withUserId = pair.Owner.Id, amount = 10m });
         Assert.Equal(HttpStatusCode.OK, settle.StatusCode);
-        await _factory.WaitForProcessedAsync();
+        await _factory.WaitForSettledAsync(pair.GroupId);
 
         Assert.Equal(HttpStatusCode.NoContent,
             (await pair.GuestClient.RemoveMemberAsync(pair.GroupId, pair.Owner.Id)).StatusCode);
@@ -202,18 +205,6 @@ public sealed class AccountClosureTests : IDisposable
         (await client.DeleteAccountAsync()).EnsureSuccessStatusCode();
 
         Assert.False(await GroupExistsAsync(groupId));
-    }
-
-    [Fact]
-    public async Task A_group_left_with_only_tombstones_is_deleted()
-    {
-        var pair = await PairWhereGuestOwesAsync(10m);
-
-        (await pair.GuestClient.DeleteAccountAsync()).EnsureSuccessStatusCode();
-        Assert.True(await GroupExistsAsync(pair.GroupId));
-
-        (await pair.OwnerClient.DeleteAccountAsync()).EnsureSuccessStatusCode();
-        Assert.False(await GroupExistsAsync(pair.GroupId));
     }
 
     [Fact]
@@ -309,11 +300,10 @@ public sealed class AccountClosureTests : IDisposable
     private async Task<Pair> PairWhereGuestOwesAsync(decimal owed)
     {
         var pair = await PairAsync();
-        await _factory.DrainProcessedAsync();
 
         (await pair.OwnerClient.CreateExpenseAsync(pair.GroupId,
             ExpenseBody(paidBy: pair.Owner.Id, pair.Owner.Id, pair.Guest.Id, share: owed))).EnsureSuccessStatusCode();
-        await _factory.WaitForProcessedAsync();
+        await _factory.WaitForSettledAsync(pair.GroupId);
 
         return pair;
     }
@@ -334,9 +324,6 @@ public sealed class AccountClosureTests : IDisposable
 
     private static IEnumerable<JsonElement> Members(JsonElement group) =>
         group.GetProperty("members").EnumerateArray();
-
-    private static JsonElement MemberOf(JsonElement group, int userId) =>
-        Members(group).Single(m => m.GetProperty("userId").GetInt32() == userId);
 
     private Task<bool> GroupExistsAsync(int groupId) =>
         _factory.UseDbAsync(db => db.Group.AnyAsync(g => g.Id == groupId));

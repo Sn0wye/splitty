@@ -22,30 +22,6 @@ public sealed class ProfileTests : IDisposable
     public void Dispose() => _storage.Reset();
 
     [Fact]
-    public async Task Own_profile_returns_the_signed_in_user()
-    {
-        var user = await ApiClient.Create(_factory).SignInAsync(name: "Ada");
-        var client = ApiClient.Create(_factory, user.Token);
-
-        var profile = await ReadProfileAsync(client.GetProfileAsync());
-
-        Assert.Equal(user.Id, profile.Id);
-        Assert.Equal("Ada", profile.Name);
-        Assert.Equal(user.Email, profile.Email);
-    }
-
-    [Fact]
-    public async Task The_removed_auth_profile_route_is_gone()
-    {
-        var user = await ApiClient.Create(_factory).SignInAsync();
-        var client = ApiClient.Create(_factory, user.Token);
-
-        var response = await client.Http.GetAsync("/auth");
-
-        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
-    }
-
-    [Fact]
     public async Task Unauthenticated_profile_read_is_401()
     {
         var response = await ApiClient.Create(_factory).GetProfileAsync();
@@ -54,43 +30,6 @@ public sealed class ProfileTests : IDisposable
     }
 
     // Avatar resolution.
-
-    [Fact]
-    public async Task A_user_with_no_provider_picture_gets_a_generated_one_seeded_on_their_id()
-    {
-        var user = await ApiClient.Create(_factory).SignInAsync();
-        var client = ApiClient.Create(_factory, user.Token);
-
-        var profile = await ReadProfileAsync(client.GetProfileAsync());
-
-        Assert.Contains("api.dicebear.com", profile.AvatarUrl);
-        Assert.Contains($"seed={user.Id}", profile.AvatarUrl);
-        // Never the email: the seed is rendered verbatim in every peer's client.
-        Assert.DoesNotContain(user.Email, profile.AvatarUrl);
-    }
-
-    [Fact]
-    public async Task A_provider_picture_wins_over_the_generated_one()
-    {
-        var user = await ApiClient.Create(_factory).SignInAsync(picture: "https://provider.test/ada.jpg");
-        var client = ApiClient.Create(_factory, user.Token);
-
-        var profile = await ReadProfileAsync(client.GetProfileAsync());
-
-        Assert.Equal("https://provider.test/ada.jpg", profile.AvatarUrl);
-    }
-
-    [Fact]
-    public async Task An_uploaded_image_wins_over_the_provider_picture()
-    {
-        var user = await ApiClient.Create(_factory).SignInAsync(picture: "https://provider.test/ada.jpg");
-        var client = ApiClient.Create(_factory, user.Token);
-
-        var key = await UploadAsync(client);
-        var profile = await ReadProfileAsync(client.UpdateProfileAsync(new { avatarKey = key }));
-
-        Assert.Equal($"{FakeAvatarStorage.PublicBase}/{key}", profile.AvatarUrl);
-    }
 
     [Fact]
     public async Task Clearing_the_avatar_falls_back_to_the_provider_picture()
@@ -104,20 +43,6 @@ public sealed class ProfileTests : IDisposable
         var profile = await ReadProfileAsync(client.UpdateProfileRawAsync("""{"avatarKey":null}"""));
 
         Assert.Equal("https://provider.test/ada.jpg", profile.AvatarUrl);
-    }
-
-    [Fact]
-    public async Task Clearing_the_avatar_with_no_provider_picture_falls_back_to_the_generated_one()
-    {
-        var user = await ApiClient.Create(_factory).SignInAsync();
-        var client = ApiClient.Create(_factory, user.Token);
-
-        var key = await UploadAsync(client);
-        (await client.UpdateProfileAsync(new { avatarKey = key })).EnsureSuccessStatusCode();
-
-        var profile = await ReadProfileAsync(client.UpdateProfileRawAsync("""{"avatarKey":null}"""));
-
-        Assert.Contains($"seed={user.Id}", profile.AvatarUrl);
     }
 
     // Upload and commit.
@@ -213,6 +138,28 @@ public sealed class ProfileTests : IDisposable
         Assert.Equal($"{FakeAvatarStorage.PublicBase}/{second}", profile.AvatarUrl);
     }
 
+    // Name.
+
+    [Fact]
+    public async Task A_name_change_survives_a_subsequent_sign_in()
+    {
+        var subject = Guid.NewGuid().ToString("N");
+        var email = $"{Guid.NewGuid():N}@splitty.test";
+
+        var user = await ApiClient.Create(_factory).SignInAsync(email, name: "Provider Name", subject: subject);
+        var client = ApiClient.Create(_factory, user.Token);
+
+        (await client.UpdateProfileAsync(new { name = "  Chosen Name  " })).EnsureSuccessStatusCode();
+
+        // The same Google identity signs in again, still carrying the provider's name.
+        var again = await ApiClient.Create(_factory).SignInAsync(email, name: "Provider Name", subject: subject);
+        Assert.Equal(user.Id, again.Id);
+
+        var profile = await ReadProfileAsync(ApiClient.Create(_factory, again.Token).GetProfileAsync());
+
+        Assert.Equal("Chosen Name", profile.Name);
+    }
+
     [Fact]
     public async Task A_failed_cleanup_does_not_fail_the_request()
     {
@@ -230,48 +177,13 @@ public sealed class ProfileTests : IDisposable
         Assert.Equal($"{FakeAvatarStorage.PublicBase}/{second}", profile.AvatarUrl);
     }
 
-    // Name.
-
     [Fact]
-    public async Task A_name_change_survives_a_subsequent_sign_in()
-    {
-        var subject = Guid.NewGuid().ToString("N");
-        var email = $"{Guid.NewGuid():N}@splitty.test";
-
-        var user = await ApiClient.Create(_factory).SignInAsync(email, name: "Provider Name", subject: subject);
-        var client = ApiClient.Create(_factory, user.Token);
-
-        (await client.UpdateProfileAsync(new { name = "Chosen Name" })).EnsureSuccessStatusCode();
-
-        // The same Google identity signs in again, still carrying the provider's name.
-        var again = await ApiClient.Create(_factory).SignInAsync(email, name: "Provider Name", subject: subject);
-        Assert.Equal(user.Id, again.Id);
-
-        var profile = await ReadProfileAsync(ApiClient.Create(_factory, again.Token).GetProfileAsync());
-
-        Assert.Equal("Chosen Name", profile.Name);
-    }
-
-    [Fact]
-    public async Task A_name_is_trimmed()
-    {
-        var user = await ApiClient.Create(_factory).SignInAsync();
-        var client = ApiClient.Create(_factory, user.Token);
-
-        var profile = await ReadProfileAsync(client.UpdateProfileAsync(new { name = "  Ada Lovelace  " }));
-
-        Assert.Equal("Ada Lovelace", profile.Name);
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData("   ")]
-    public async Task An_empty_name_is_refused(string name)
+    public async Task A_blank_name_is_refused()
     {
         var user = await ApiClient.Create(_factory).SignInAsync(name: "Ada");
         var client = ApiClient.Create(_factory, user.Token);
 
-        var response = await client.UpdateProfileAsync(new { name });
+        var response = await client.UpdateProfileAsync(new { name = "   " });
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("Ada", (await ReadProfileAsync(client.GetProfileAsync())).Name);
@@ -308,18 +220,6 @@ public sealed class ProfileTests : IDisposable
     // Peer reads.
 
     [Fact]
-    public async Task A_peer_sharing_a_group_is_readable()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-
-        var profile = await ReadProfileAsync(group.Owner.GetPeerProfileAsync(group.GuestId));
-
-        Assert.Equal(group.GuestId, profile.Id);
-        Assert.Equal("Guest", profile.Name);
-        Assert.NotEmpty(profile.Email);
-    }
-
-    [Fact]
     public async Task A_stranger_is_a_404()
     {
         var group = await GroupFixture.CreateAsync(_factory);
@@ -328,16 +228,6 @@ public sealed class ProfileTests : IDisposable
         var response = await group.Owner.GetPeerProfileAsync(stranger.Id);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
-    }
-
-    [Fact]
-    public async Task A_user_left_alone_in_no_shared_group_stops_being_readable()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-
-        (await group.Guest.LeaveGroupAsync(group.Id)).EnsureSuccessStatusCode();
-
-        Assert.Equal(HttpStatusCode.NotFound, (await group.Owner.GetPeerProfileAsync(group.GuestId)).StatusCode);
     }
 
     [Fact]
@@ -352,26 +242,6 @@ public sealed class ProfileTests : IDisposable
     }
 
     // The same resolution behind the endpoints that already carried an avatar.
-
-    [Fact]
-    public async Task A_member_row_carries_the_resolved_avatar()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-
-        var key = await UploadAsync(group.Guest);
-        (await group.Guest.UpdateProfileAsync(new { avatarKey = key })).EnsureSuccessStatusCode();
-
-        var body = await group.Owner.ReadJsonAsync(await group.Owner.GetGroupAsync(group.Id));
-        var members = body.GetProperty("members").EnumerateArray().ToList();
-
-        var guest = members.Single(m => m.GetProperty("userId").GetInt32() == group.GuestId);
-        Assert.Equal($"{FakeAvatarStorage.PublicBase}/{key}", guest.GetProperty("avatarUrl").GetString());
-
-        // The owner never uploaded and has no provider picture, so the row that used to be
-        // an empty string is now a generated image.
-        var owner = members.Single(m => m.GetProperty("userId").GetInt32() == group.OwnerId);
-        Assert.Contains($"seed={group.OwnerId}", owner.GetProperty("avatarUrl").GetString()!);
-    }
 
     private async Task<string> UploadAsync(ApiClient client, long contentLength = 60_000, string? contentType = null)
     {

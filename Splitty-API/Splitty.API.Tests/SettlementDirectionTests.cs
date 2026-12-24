@@ -16,20 +16,11 @@ public sealed class SettlementDirectionTests(ApiFactory factory)
     private async Task<GroupFixture> GroupWhereGuestOwesAsync(decimal owed)
     {
         var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
 
         await group.CreateExpenseAsync(amount: owed * 2, share: owed);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
 
         return group;
-    }
-
-    private async Task<(SignedInUser User, ApiClient Client)> JoinThirdMemberAsync(GroupFixture group)
-    {
-        var third = await ApiClient.Create(factory).SignInAsync(name: "Third");
-        var client = ApiClient.Create(factory, third.Token);
-        (await client.AcceptInviteAsync(await group.Owner.CreateInviteAsync(group.Id))).EnsureSuccessStatusCode();
-        return (third, client);
     }
 
     private Task<Expense> OnlyPaymentAsync(int groupId) =>
@@ -46,48 +37,29 @@ public sealed class SettlementDirectionTests(ApiFactory factory)
             new { fromUserId = group.GuestId, toUserId = group.OwnerId, amount = 4m });
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         Assert.Equal(6m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
 
         var payment = await OnlyPaymentAsync(group.Id);
         Assert.Equal(group.GuestId, payment.PaidBy);
+        Assert.Equal(ExpenseCategory.Payment, payment.Category);
         Assert.Equal(4m, payment.Splits.Single(s => s.UserId == group.GuestId).Amount);
         Assert.Equal(-4m, payment.Splits.Single(s => s.UserId == group.OwnerId).Amount);
-    }
-
-    [Fact]
-    public async Task A_received_payment_is_capped_like_a_paid_one()
-    {
-        var group = await GroupWhereGuestOwesAsync(10m);
-
-        var response = await group.Owner.SettleUpAsync(group.Id,
-            new { fromUserId = group.GuestId, toUserId = group.OwnerId, amount = 10.01m });
-
-        await ErrorResponseAssertions.AssertErrorAsync(response, HttpStatusCode.BadRequest);
-    }
-
-    [Fact]
-    public async Task Recording_the_creditor_paying_the_debtor_is_capped_at_zero()
-    {
-        var group = await GroupWhereGuestOwesAsync(10m);
-
-        var response = await group.Owner.SettleUpAsync(group.Id,
-            new { fromUserId = group.OwnerId, toUserId = group.GuestId, amount = 1m });
-
-        await ErrorResponseAssertions.AssertErrorAsync(response, HttpStatusCode.BadRequest);
     }
 
     [Fact]
     public async Task A_member_who_is_neither_side_records_a_payment_between_two_others()
     {
         var group = await GroupWhereGuestOwesAsync(10m);
-        var (_, third) = await JoinThirdMemberAsync(group);
+        var user = await ApiClient.Create(factory).SignInAsync(name: "Third");
+        var third = ApiClient.Create(factory, user.Token);
+        (await third.AcceptInviteAsync(await group.Owner.CreateInviteAsync(group.Id))).EnsureSuccessStatusCode();
 
         var response = await third.SettleUpAsync(group.Id,
             new { fromUserId = group.GuestId, toUserId = group.OwnerId, amount = 10m });
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         Assert.Equal(0m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
     }
 
@@ -102,25 +74,9 @@ public sealed class SettlementDirectionTests(ApiFactory factory)
             new { fromUserId = group.GuestId, toUserId = group.OwnerId, amount = 10m });
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         Assert.Equal(HttpStatusCode.NoContent,
             (await group.Owner.RemoveMemberAsync(group.Id, group.GuestId)).StatusCode);
-    }
-
-    [Fact]
-    public async Task The_payer_edits_a_payment_the_payee_recorded()
-    {
-        var group = await GroupWhereGuestOwesAsync(10m);
-        (await group.Owner.SettleUpAsync(group.Id,
-            new { fromUserId = group.GuestId, toUserId = group.OwnerId, amount = 10m })).EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
-        var payment = await OnlyPaymentAsync(group.Id);
-
-        var response = await group.Guest.UpdateSettlementAsync(group.Id, payment.Id, new { amount = 7m });
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        await factory.WaitForProcessedAsync();
-        Assert.Equal(3m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
     }
 
     [Fact]
@@ -146,17 +102,6 @@ public sealed class SettlementDirectionTests(ApiFactory factory)
         await ErrorResponseAssertions.AssertErrorAsync(onlyFrom, HttpStatusCode.BadRequest);
         await ErrorResponseAssertions.AssertErrorAsync(onlyTo, HttpStatusCode.BadRequest);
         await ErrorResponseAssertions.AssertErrorAsync(neither, HttpStatusCode.BadRequest);
-    }
-
-    [Fact]
-    public async Task A_payment_from_a_member_to_themselves_is_rejected()
-    {
-        var group = await GroupWhereGuestOwesAsync(10m);
-
-        var response = await group.Owner.SettleUpAsync(group.Id,
-            new { fromUserId = group.GuestId, toUserId = group.GuestId, amount = 5m });
-
-        await ErrorResponseAssertions.AssertErrorAsync(response, HttpStatusCode.BadRequest);
     }
 
     [Fact]

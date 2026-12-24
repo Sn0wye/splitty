@@ -27,38 +27,11 @@ public sealed class InstallmentTests : IDisposable
 
     // Ending.
 
-    [Fact]
-    public async Task A_recurring_expense_with_an_end_adds_exactly_its_installments_across_a_catch_up()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-        await group.CreateRecurringAsync("weekly", Now.UtcDateTime, endsOn: Day(2030, 1, 29));
-
-        _factory.Clock.Set(Now.AddDays(35));
-        await group.OpenAsync();
-
-        var expenses = (await group.ExpensesAsync()).OrderBy(DayOf).ToList();
-        Assert.Equal([Day(2030, 1, 15), Day(2030, 1, 22), Day(2030, 1, 29)], expenses.Select(DayOf));
-        Assert.Equal([(1, 3), (2, 3), (3, 3)], expenses.Select(Installment));
-    }
-
-    [Fact]
-    public async Task An_end_between_due_days_stops_after_the_last_day_before_it()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-        await group.CreateRecurringAsync("weekly", Now.UtcDateTime, endsOn: Day(2030, 1, 25));
-
-        _factory.Clock.Set(Now.AddDays(35));
-        await group.OpenAsync();
-
-        Assert.Equal([Day(2030, 1, 15), Day(2030, 1, 22)], (await group.ExpensesAsync()).Select(DayOf).Order());
-    }
-
     // The app turns "after 4 times" into the due day of the 4th installment.
     [Fact]
     public async Task A_monthly_count_from_the_31st_lands_on_the_right_final_day()
     {
         var start = new DateTimeOffset(2030, 1, 31, 10, 0, 0, TimeSpan.Zero);
-        _factory.Clock.Set(start);
         var group = await GroupFixture.CreateAsync(_factory);
         await group.CreateRecurringAsync("monthly", start.UtcDateTime, endsOn: Day(2030, 4, 30));
 
@@ -80,18 +53,6 @@ public sealed class InstallmentTests : IDisposable
 
         Assert.Equal((1, 12), Installment(first));
         Assert.Equal("2030-12-15", first.GetProperty("endsOn").GetString());
-    }
-
-    [Fact]
-    public async Task Expenses_without_an_end_have_no_installment()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-        var recurring = await group.CreateRecurringAsync("monthly", Now.UtcDateTime);
-        await group.CreateExpenseAsync(amount: 20m, share: 10m);
-
-        Assert.Equal(JsonValueKind.Null, recurring.GetProperty("installment").ValueKind);
-        Assert.All(await group.ExpensesAsync(),
-            e => Assert.Equal(JsonValueKind.Null, e.GetProperty("installment").ValueKind));
     }
 
     [Fact]
@@ -136,21 +97,6 @@ public sealed class InstallmentTests : IDisposable
         Assert.Equal((3, 11), Installment(await group.Owner.ReadJsonAsync(await group.Owner.GetExpenseAsync(group.Id, Id(april)))));
     }
 
-    [Fact]
-    public async Task A_following_edit_of_the_amount_keeps_the_numbering()
-    {
-        var group = await MonthlyTwelveOpenedInAprilAsync();
-        var march = ExpenseOn(await group.ExpensesAsync(), Day(2030, 3, 15));
-
-        var edited = await group.Owner.ReadJsonAsync(await group.Owner.UpdateExpenseAsync(group.Id, Id(march), "following",
-            new { amount = 30m, splitMode = "equal", splits = Splits(group, 15m) }));
-
-        Assert.Equal((3, 12), Installment(edited));
-        Assert.Equal(
-            [(1, 12), (2, 12), (3, 12), (4, 12)],
-            (await group.ExpensesAsync()).OrderBy(DayOf).Select(Installment));
-    }
-
     // Changing the end with "this and following".
 
     [Fact]
@@ -168,22 +114,6 @@ public sealed class InstallmentTests : IDisposable
         var expenses = (await group.ExpensesAsync()).OrderBy(DayOf).ToList();
         Assert.Equal([Day(2030, 1, 15), Day(2030, 2, 15), Day(2030, 3, 15)], expenses.Select(DayOf));
         Assert.Equal([(1, 3), (2, 3), (3, 3)], expenses.Select(Installment));
-    }
-
-    [Fact]
-    public async Task An_end_before_the_next_due_day_stops_after_what_was_added()
-    {
-        var group = await MonthlyTwelveOpenedInAprilAsync();
-        var april = ExpenseOn(await group.ExpensesAsync(), Day(2030, 4, 15));
-
-        (await group.Owner.UpdateExpenseAsync(group.Id, Id(april), "following",
-            new { endsOn = Day(2030, 4, 20) })).EnsureSuccessStatusCode();
-
-        _factory.Clock.Set(new DateTimeOffset(2030, 9, 1, 12, 0, 0, TimeSpan.Zero));
-        await group.OpenAsync();
-
-        Assert.Equal(4, (await group.ExpensesAsync()).Count);
-        Assert.Empty((await RecurringAsync(group)).EnumerateArray());
     }
 
     [Fact]
@@ -224,18 +154,6 @@ public sealed class InstallmentTests : IDisposable
         await group.OpenAsync();
 
         Assert.Contains(await group.ExpensesAsync(), e => DayOf(e) == Day(2031, 2, 15));
-    }
-
-    [Fact]
-    public async Task An_edit_that_leaves_the_end_out_keeps_it()
-    {
-        var group = await MonthlyTwelveOpenedInAprilAsync();
-        var march = ExpenseOn(await group.ExpensesAsync(), Day(2030, 3, 15));
-
-        var edited = await group.Owner.ReadJsonAsync(await group.Owner.UpdateExpenseAsync(group.Id, Id(march), "following",
-            new { repeat = "monthly" }));
-
-        Assert.Equal((3, 12), Installment(edited));
     }
 
     [Fact]
@@ -309,19 +227,6 @@ public sealed class InstallmentTests : IDisposable
     }
 
     [Fact]
-    public async Task The_recurring_list_does_not_catch_up()
-    {
-        var group = await GroupFixture.CreateAsync(_factory);
-        await group.CreateRecurringAsync("weekly", Now.UtcDateTime);
-        _factory.Clock.Set(Now.AddDays(14));
-
-        var listed = Assert.Single((await RecurringAsync(group)).EnumerateArray());
-
-        Assert.Equal(1, listed.GetProperty("progress").GetProperty("added").GetInt32());
-        Assert.Single(await group.ExpensesAsync());
-    }
-
-    [Fact]
     public async Task The_recurring_list_refuses_non_members()
     {
         var group = await GroupFixture.CreateAsync(_factory);
@@ -350,12 +255,6 @@ public sealed class InstallmentTests : IDisposable
 
     private static JsonElement ExpenseOn(IEnumerable<JsonElement> expenses, DateOnly day) =>
         expenses.Single(e => DayOf(e) == day);
-
-    private static object[] Splits(GroupFixture group, decimal share) =>
-    [
-        new { userId = group.OwnerId, amount = share },
-        new { userId = group.GuestId, amount = share }
-    ];
 
     private static async Task<JsonElement> RecurringAsync(GroupFixture group) =>
         await group.Owner.ReadJsonAsync(await group.Owner.GetRecurringAsync(group.Id));

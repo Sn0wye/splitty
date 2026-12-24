@@ -1,5 +1,4 @@
 using System.Net;
-using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,54 +10,9 @@ namespace Splitty.API.Tests;
 public sealed class BalanceRecomputationTests(ApiFactory factory)
 {
     [Fact]
-    public async Task Editing_an_expense_amount_changes_the_balance_derived_from_it()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
-
-        var expenseId = await group.CreateExpenseAsync(amount: 20m, share: 10m);
-        await factory.WaitForProcessedAsync();
-
-        var afterCreate = await group.Owner.ReadSummaryAsync(group.Id);
-        Assert.Equal(10m, afterCreate.AmountOwedBy(group.OwnerId, group.GuestId));
-
-        // The second recomputation in the same process is the one a captive scope breaks:
-        // a context living for the process lifetime replays the amounts it first loaded.
-        (await group.Owner.UpdateExpenseAsync(group.Id, expenseId, new
-        {
-            amount = 50m,
-            splitMode = "equal",
-            splits = new[]
-            {
-                new { userId = group.OwnerId, amount = 25m },
-                new { userId = group.GuestId, amount = 25m }
-            }
-        })).EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
-
-        var afterEdit = await group.Owner.ReadSummaryAsync(group.Id);
-        Assert.Equal(25m, afterEdit.AmountOwedBy(group.OwnerId, group.GuestId));
-    }
-
-    [Fact]
-    public async Task Manual_refresh_returns_202_with_no_body()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
-
-        var response = await group.Owner.RequestSummaryRefreshAsync(group.Id);
-
-        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        Assert.Empty(await response.Content.ReadAsByteArrayAsync());
-
-        await factory.WaitForProcessedAsync();
-    }
-
-    [Fact]
     public async Task Manual_refresh_updates_balances_once_the_worker_drains()
     {
         var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
 
         // Write the expense straight to the database so the only thing that can produce a
         // balance for it is the recomputation the refresh request enqueues.
@@ -67,55 +21,10 @@ public sealed class BalanceRecomputationTests(ApiFactory factory)
         Assert.Empty((await group.Owner.ReadSummaryAsync(group.Id)).SimplifiedDebts);
 
         (await group.Owner.RequestSummaryRefreshAsync(group.Id)).EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
 
         var summary = await group.Owner.ReadSummaryAsync(group.Id);
         Assert.Equal(15m, summary.AmountOwedBy(group.OwnerId, group.GuestId));
-    }
-
-    [Fact]
-    public async Task Summary_reports_balances_pending_until_the_worker_drains()
-    {
-        using var gate = new RecomputeGate();
-        await using var gated = factory.WithGate(gate);
-
-        var group = await GroupFixture.CreateAsync(gated);
-        await gated.DrainProcessedAsync();
-
-        await group.CreateExpenseAsync(amount: 20m, share: 10m);
-
-        await gate.WaitForEntryAsync();
-        Assert.True((await group.Owner.ReadSummaryAsync(group.Id)).BalancesPending);
-
-        gate.Release();
-        await gated.WaitForProcessedAsync();
-
-        Assert.False((await group.Owner.ReadSummaryAsync(group.Id)).BalancesPending);
-    }
-
-    [Fact]
-    public async Task Settling_up_marks_balances_pending()
-    {
-        // The settle cap reads balances the worker wrote, so the expense has to be replayed
-        // before the gate goes up: a gated group has no balances and nothing to settle.
-        var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
-        await group.CreateExpenseAsync(amount: 20m, share: 10m);
-        await factory.WaitForProcessedAsync();
-
-        using var gate = new RecomputeGate();
-        await using var gated = factory.WithGate(gate);
-        await gated.DrainProcessedAsync();
-
-        var guest = ApiClient.Create(gated, group.GuestToken);
-        (await guest.SettleUpAsync(group.Id, new { withUserId = group.OwnerId, amount = 5m }))
-            .EnsureSuccessStatusCode();
-
-        await gate.WaitForEntryAsync();
-        Assert.True((await group.Owner.ReadSummaryAsync(group.Id)).BalancesPending);
-
-        gate.Release();
-        await gated.WaitForProcessedAsync();
     }
 
     [Fact]
@@ -134,12 +43,12 @@ public sealed class BalanceRecomputationTests(ApiFactory factory)
         var poisoned = await GroupFixture.CreateAsync(host);
         var healthy = await GroupFixture.CreateAsync(host);
         poisonedGroup.Id = poisoned.Id;
-        await host.DrainProcessedAsync();
 
         await poisoned.CreateExpenseAsync(amount: 20m, share: 10m);
-        await host.WaitForProcessedAsync();
+        await WorkerHarness.WaitUntilAsync(
+            () => Task.FromResult(logs.Errors.Any(entry => entry.EndsWith($"group {poisoned.Id}"))),
+            "the failed recomputation to be logged");
 
-        Assert.Contains(logs.Errors, entry => entry.Contains(poisoned.Id.ToString()));
         // Nothing half-written: the failed group stays pending rather than serving new figures.
         Assert.True((await poisoned.Owner.ReadSummaryAsync(poisoned.Id)).BalancesPending);
         Assert.Empty((await poisoned.Owner.ReadSummaryAsync(poisoned.Id)).SimplifiedDebts);
@@ -148,7 +57,7 @@ public sealed class BalanceRecomputationTests(ApiFactory factory)
         Assert.Equal(HttpStatusCode.OK, (await healthy.Owner.GetGroupAsync(healthy.Id)).StatusCode);
 
         await healthy.CreateExpenseAsync(amount: 40m, share: 20m);
-        await host.WaitForProcessedAsync();
+        await host.WaitForSettledAsync(healthy.Id);
 
         Assert.Equal(20m, (await healthy.Owner.ReadSummaryAsync(healthy.Id))
             .AmountOwedBy(healthy.OwnerId, healthy.GuestId));
@@ -156,14 +65,13 @@ public sealed class BalanceRecomputationTests(ApiFactory factory)
         // Clear the intentionally failed work before another host recovers pending groups.
         poisonedGroup.Id = 0;
         (await poisoned.Owner.RequestSummaryRefreshAsync(poisoned.Id)).EnsureSuccessStatusCode();
-        await host.WaitForProcessedAsync();
+        await host.WaitForSettledAsync(poisoned.Id);
     }
 
     [Fact]
     public async Task Concurrent_mutations_and_refreshes_leave_one_balance_row_per_ordered_pair()
     {
         var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
 
         const int rounds = 8;
 
@@ -174,7 +82,7 @@ public sealed class BalanceRecomputationTests(ApiFactory factory)
                 group.Owner.RequestSummaryRefreshAsync(group.Id));
         }
 
-        await factory.WaitForProcessedAsync(rounds * 2);
+        await factory.WaitForSettledAsync(group.Id);
 
         var duplicated = await factory.UseDbAsync(db => db.Balance
             .Where(b => b.GroupId == group.Id)

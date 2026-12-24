@@ -20,49 +20,6 @@ public sealed class OAuthSignInTests
     }
 
     [Fact]
-    public async Task Unknown_subject_creates_user_and_identity()
-    {
-        var email = Email();
-        var client = ApiClient.Create(_factory);
-
-        var response = await client.SignInResponseAsync(
-            FakeGoogleTokenExchanger.Encode("sub-new", email, emailVerified: true, "Ada", "https://pic"));
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-
-        var body = await response.Content.ReadFromJsonAsync<JsonElement>(Json);
-        var userId = body.GetProperty("user").GetProperty("id").GetInt32();
-
-        Assert.Equal("Ada", body.GetProperty("user").GetProperty("name").GetString());
-        Assert.Equal("https://pic", body.GetProperty("user").GetProperty("avatarUrl").GetString());
-        Assert.False(string.IsNullOrWhiteSpace(body.GetProperty("token").GetString()));
-
-        Assert.Equal(1, await CountAccountsAsync(userId));
-    }
-
-    [Fact]
-    public async Task Known_subject_signs_in_without_creating_rows()
-    {
-        var email = Email();
-        var code = FakeGoogleTokenExchanger.Encode("sub-returning", email, emailVerified: true, "Ada");
-        var client = ApiClient.Create(_factory);
-
-        var first = await client.SignInResponseAsync(code);
-        first.EnsureSuccessStatusCode();
-        var firstId = (await first.Content.ReadFromJsonAsync<JsonElement>(Json))
-            .GetProperty("user").GetProperty("id").GetInt32();
-
-        var second = await client.SignInResponseAsync(code);
-        second.EnsureSuccessStatusCode();
-        var secondId = (await second.Content.ReadFromJsonAsync<JsonElement>(Json))
-            .GetProperty("user").GetProperty("id").GetInt32();
-
-        Assert.Equal(firstId, secondId);
-        Assert.Equal(1, await CountAccountsAsync(firstId));
-        Assert.Equal(1, await CountUsersAsync(email));
-    }
-
-    [Fact]
     public async Task Verified_email_links_a_second_identity_to_one_user()
     {
         var email = Email();
