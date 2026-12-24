@@ -447,7 +447,7 @@ final class GroupSession: ObservableObject {
         } catch {
             if error.isCancellation { return nil }
             loadedGroup = nil
-            groupError = L10n.Group.failedToLoadGroup(error.localizedDescription)
+            groupError = error.displayMessage
         }
 
         let loadedExpenses: [Expense]?
@@ -458,7 +458,7 @@ final class GroupSession: ObservableObject {
         } catch {
             if error.isCancellation { return nil }
             loadedExpenses = nil
-            expensesError = L10n.Group.failedToLoadExpenses(error.localizedDescription)
+            expensesError = error.displayMessage
         }
 
         let summary: GroupBalanceSummary?

@@ -283,9 +283,6 @@ enum L10n {
         static var settings: String { text("group.settings", default: "Group settings") }
         static var deleteQuestion: String { text("group.delete_question", default: "Delete?") }
         static var deleteUndone: String { text("group.delete_undone", default: "This cannot be undone.") }
-        static func error(_ message: String) -> String {
-            format("group.error", default: "Error: %@", message)
-        }
         static var noExpenses: String {
             text("group.no_expenses", default: "No expenses yet")
         }
@@ -321,12 +318,6 @@ enum L10n {
         }
         static func deleteExpense(_ description: String) -> String {
             format("group.delete_expense", default: "Delete \"%@\"?", description)
-        }
-        static func failedToLoadGroup(_ detail: String) -> String {
-            format("group.failed_to_load_group", default: "Failed to load group: %@", detail)
-        }
-        static func failedToLoadExpenses(_ detail: String) -> String {
-            format("group.failed_to_load_expenses", default: "Failed to load expenses: %@", detail)
         }
     }
 

@@ -369,7 +369,7 @@ struct GroupView: View {
     @ViewBuilder
     private var timeline: some View {
         if !session.errorMessage.isEmpty {
-            Text(L10n.Group.error(session.errorMessage))
+            Text(session.errorMessage)
                 .foregroundColor(.red)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(20)

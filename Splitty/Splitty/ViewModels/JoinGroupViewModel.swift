@@ -107,7 +107,7 @@ final class JoinGroupViewModel: ObservableObject {
 
     static func message(for error: Error) -> String {
         guard case APIError.httpError(let status, _) = error else {
-            return error.localizedDescription
+            return error.displayMessage
         }
         switch status {
         case 404: return L10n.Invite.invalidCode
