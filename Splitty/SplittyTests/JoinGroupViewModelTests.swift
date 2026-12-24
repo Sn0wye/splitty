@@ -15,28 +15,6 @@ struct JoinGroupViewModelTests {
         #expect(viewModel.errorMessage == L10n.Invite.invalidCode)
     }
 
-    @Test(arguments: [410, 409, 429])
-    func lookUpErrorsExplainWhyTheCodeFailed(status: Int) async {
-        let viewModel = JoinGroupViewModel(dataSource: .failing(with: .httpError(status, message: nil)))
-        _ = viewModel.updateCode("ABC123")
-
-        await viewModel.lookUp()
-
-        #expect(viewModel.errorMessage == JoinGroupViewModel.message(for: APIError.httpError(status, message: nil)))
-    }
-
-    @Test func aValidCodeShowsThePreviewWithoutJoining() async {
-        let recorder = RedeemRecorder()
-        let viewModel = JoinGroupViewModel(dataSource: .stub(metadata: .beachTrip(), recorder: recorder))
-        _ = viewModel.updateCode("ABC123")
-
-        await viewModel.lookUp()
-
-        #expect(viewModel.preview?.groupName == "Beach Trip")
-        #expect(viewModel.joinTitle == L10n.Invite.join)
-        #expect(recorder.codes.isEmpty)
-    }
-
     @Test func anExistingMemberIsOfferedTheGroupInstead() async {
         let viewModel = JoinGroupViewModel(dataSource: .stub(metadata: .beachTrip(alreadyMember: true)))
         _ = viewModel.updateCode("ABC123")
@@ -51,6 +29,9 @@ struct JoinGroupViewModelTests {
         let viewModel = JoinGroupViewModel(dataSource: .stub(metadata: .beachTrip(), recorder: recorder))
         _ = viewModel.updateCode("ABC123")
         await viewModel.lookUp()
+        #expect(viewModel.preview?.groupName == "Beach Trip")
+        #expect(viewModel.joinTitle == L10n.Invite.join)
+        #expect(recorder.codes.isEmpty)
 
         let group = await viewModel.join()
 

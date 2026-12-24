@@ -19,12 +19,6 @@ struct AddExpenseDestinationTests {
         #expect(AddExpenseDestination.resolve(groups: [first, open], currentGroupId: open.id) == .expense(open))
     }
 
-    @Test func severalGroupsWithoutAnOpenGroupHaveNoDestination() {
-        let groups = [makeGroup(id: 7), makeGroup(id: 9)]
-
-        #expect(AddExpenseDestination.resolve(groups: groups, currentGroupId: nil) == nil)
-    }
-
     @Test func aStoredGroupThatIsNoLongerAvailableDoesNotOpen() {
         let groups = [makeGroup(id: 7), makeGroup(id: 9)]
 

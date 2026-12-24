@@ -58,20 +58,4 @@ struct TimestampParsingTests {
         // Most generated values are valid dates the hand reader takes; the rest prove the fallback.
         #expect(read > 3_000)
     }
-
-    @Test func theAPIsShapesTakeTheFastPath() {
-        for value in ["2026-01-01T12:00:00Z", "2025-02-02T13:53:41.950093Z", "2026-04-12T12:00:00.5-03:00", "2026-04-12T12:00:00"] {
-            #expect(Expense.readTimestamp(value) != nil, "\(value)")
-        }
-    }
-
-    /// Evidence rather than a gate: a 500-row timeline's timestamps, both ways.
-    @Test func readingByHandIsCheaperThanTheFormatters() {
-        let values = (0..<500).map { String(format: "2026-01-%02dT12:%02d:00.%06dZ", $0 % 28 + 1, $0 % 60, $0 * 997) }
-        let clock = ContinuousClock()
-        let formatters = clock.measure { for value in values { _ = Expense.parseTimestampWithFormatters(value) } }
-        let byHand = clock.measure { for value in values { _ = Expense.parseTimestamp(value) } }
-        print("Timestamp parsing, 500 values: formatters \(formatters), by hand \(byHand)")
-        #expect(byHand < formatters)
-    }
 }

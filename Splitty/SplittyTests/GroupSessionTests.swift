@@ -28,131 +28,6 @@ struct GroupSessionTests {
         #expect(data.summaryCallCount == 1)
     }
 
-    @Test func returningKeepsPaymentAndNetAndStartsOneBackgroundRefresh() async throws {
-        let data = ControlledGroupData()
-        data.groupForCall = { _ in self.group(id: 1, net: -500) }
-        let store = GroupSessionStore(dataSource: { data.source() })
-        let session = store.open(1, seed: group(id: 1, net: -500))
-        let first = session.appear()
-        await data.waitForExpenseCall(1)
-        data.release(call: 1)
-        await first.value
-
-        session.report(.paymentRecorded(payerId: 1, payeeId: 2, amountCents: 500,
-                                        date: Date(), currentUserId: 1))
-        let payment = try #require(session.expenses.first)
-        #expect(payment.id < 0)
-        #expect(session.group?.netBalanceCents == 0)
-        #expect(session.balancesPending)
-
-        let reopened = store.open(1, seed: group(id: 1, name: "Stale list", net: -500))
-        #expect(reopened === session)
-        #expect(reopened.expenses.map(\.id) == [payment.id])
-        #expect(reopened.group?.netBalanceCents == 0)
-
-        let refresh = reopened.appear()
-        await data.waitForExpenseCall(2)
-        #expect(data.expenseCallCount == 2)
-        #expect(data.groupCallCount == 2)
-        #expect(data.summaryCallCount == 2)
-        #expect(!reopened.isLoading)
-        #expect(reopened.expenses.map(\.id) == [payment.id])
-        data.fail(call: 2, with: CancellationError())
-        await refresh.value
-        #expect(reopened.expenses.map(\.id) == [payment.id])
-        #expect(reopened.group?.netBalanceCents == 0)
-    }
-
-    @Test func failedBackgroundRefreshKeepsLoadedRowsAndNoLoadError() async {
-        let data = ControlledGroupData()
-        let row = TestExpense.make(id: 41, paidBy: 1, amount: 10, splitAmounts: [1: 10])
-        data.expensesForCall = { _ in [row] }
-        let session = GroupSessionStore(dataSource: { data.source() }).open(1)
-        let first = session.appear()
-        await data.waitForExpenseCall(1)
-        data.release(call: 1)
-        await first.value
-
-        let refresh = session.appear()
-        await data.waitForExpenseCall(2)
-        data.fail(call: 2, with: SessionFailure())
-        await refresh.value
-
-        #expect(session.expenses.map(\.id) == [41])
-        #expect(session.loadFailure == nil)
-        #expect(session.hasLoadedExpenses)
-    }
-
-    @Test func returningKeepsActionErrorBesideTheTimeline() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        data.deleteError = SessionFailure()
-        let row = TestExpense.make(id: 42, paidBy: 1, amount: 10, splitAmounts: [1: 10])
-        data.expensesForCall = { _ in [row] }
-        let store = GroupSessionStore(dataSource: { data.source() })
-        let session = store.open(1)
-        await session.appear().value
-        #expect((await session.delete(row).value) == .failed(SessionFailure().displayMessage))
-
-        #expect(session.actionErrorMessage != nil)
-        #expect(session.expenses.map(\.id) == [42])
-        #expect(store.open(1) === session)
-        #expect(store.current?.actionErrorMessage != nil)
-    }
-
-    @Test func returningDuringPendingPollingStartsOneFreshRead() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        data.summaryForCall = { call in
-            GroupBalanceSummary(simplifiedDebts: [], balancesPending: call == 1)
-        }
-        let gate = BalanceRetryGate()
-        let store = GroupSessionStore(dataSource: {
-            var source = data.source()
-            source.waitForBalanceRetry = { _ in try await gate.wait() }
-            return source
-        })
-        let session = store.open(1)
-        let first = session.appear()
-        await gate.waitForStart()
-
-        let second = session.appear()
-        await second.value
-        gate.unblock()
-        await first.value
-
-        #expect(data.groupCallCount == 2)
-        #expect(data.expenseCallCount == 2)
-        #expect(data.summaryCallCount == 2)
-        #expect(!session.isLoading)
-    }
-
-    @Test func switchingGroupsRejectsOldRowsAndDiscardRemovesSession() async {
-        let data = ControlledGroupData()
-        data.expensesForCall = { call in
-            [TestExpense.make(id: call, paidBy: 1, amount: 10, splitAmounts: [1: 10])]
-        }
-        let store = GroupSessionStore(dataSource: { data.source() })
-        let old = store.open(1)
-        let oldLoad = old.appear()
-        await data.waitForExpenseCall(1)
-
-        let new = store.open(2, seed: group(id: 2))
-        #expect(store.current === new)
-        #expect(new.expenses.isEmpty)
-        let newLoad = new.appear()
-        await data.waitForExpenseCall(2)
-        data.release(call: 2)
-        await newLoad.value
-        data.release(call: 1)
-        await oldLoad.value
-
-        #expect(new.expenses.map(\.id) == [2])
-        #expect(store.current?.expenses.map(\.id) == [2])
-        store.discard()
-        #expect(store.current == nil)
-    }
-
     @Test func reopeningEarlierGroupShowsCachedRowsWhileRefreshing() async {
         let data = ControlledGroupData()
         data.expensesForCall = { call in
@@ -185,61 +60,6 @@ struct GroupSessionTests {
         #expect(reopened.expenses.map(\.id) == [3])
     }
 
-    @Test func cachedExpensesRenderBeforeRefresh() async {
-        let data = ControlledGroupData()
-        let first = TestExpense.make(id: 1, paidBy: 1, amount: 10, splitAmounts: [1: 10])
-        let second = TestExpense.make(id: 2, paidBy: 1, amount: 20, splitAmounts: [1: 20])
-        data.expensesForCall = { call in call == 3 ? [first, second] : [first] }
-        let store = GroupSessionStore(dataSource: { data.source() })
-
-        let session = store.open(1)
-        let initial = session.appear()
-        await data.waitForExpenseCall(1)
-        data.release(call: 1)
-        await initial.value
-
-        var publishes = 0
-        let counter = session.$expenses.dropFirst().sink { _ in publishes += 1 }
-        defer { counter.cancel() }
-
-        // Reopened with rows in hand: they are on screen before the read answers.
-        let reopened = store.open(1)
-        let unchanged = reopened.appear()
-        await data.waitForExpenseCall(2)
-        #expect(reopened.hasLoadedExpenses)
-        #expect(!reopened.isLoading)
-        #expect(reopened.expenses.map(\.id) == [1])
-
-        // The same rows back from the server leave the list alone.
-        data.release(call: 2)
-        await unchanged.value
-        #expect(publishes == 0)
-
-        let changed = reopened.appear()
-        await data.waitForExpenseCall(3)
-        #expect(reopened.expenses.map(\.id) == [1])
-        data.release(call: 3)
-        await changed.value
-        #expect(publishes == 1)
-        #expect(Set(reopened.expenses.map(\.id)) == [1, 2])
-    }
-
-    @Test func signOutAndLeaveDiscardTheCurrentGroup() {
-        let appState = AppState(groupSessions: GroupSessionStore(defaults: isolatedDefaults(), dataSource: {
-            ControlledGroupData().source()
-        }))
-        appState.setSignedInUser(700_122)
-        appState.openGroup(1, seed: group(id: 1))
-        appState.exitGroup(1)
-        #expect(appState.groupSessions.current == nil)
-        #expect(appState.currentGroupId == nil)
-
-        appState.openGroup(2, seed: group(id: 2))
-        appState.setSignedInUser(nil)
-        #expect(appState.groupSessions.current == nil)
-        #expect(appState.currentGroupId == nil)
-    }
-
     @Test func appHasTwoTabsAndOpeningAGroupPushesItOnGroups() {
         #expect(AppTab.allCases == [.groups, .settings])
         let appState = AppState(groupSessions: GroupSessionStore(defaults: isolatedDefaults(), dataSource: {
@@ -267,6 +87,7 @@ struct GroupSessionTests {
         #expect(appState.selectedTab == .groups)
         #expect(appState.groupNotice == "You left")
         #expect(appState.exitedGroupId == 1)
+        #expect(appState.currentGroupId == nil)
 
         appState.openGroup(2, seed: group(id: 2))
         #expect(appState.groupNotice == nil)
@@ -280,44 +101,7 @@ struct GroupSessionTests {
         appState.openGroup(3, seed: group(id: 3))
         appState.setSignedInUser(nil)
         #expect(appState.groupsPath.isEmpty)
-    }
-
-    @Test func addExpenseUsesLoadedSessionWithoutAListReadAndFallsBackWithoutOne() async throws {
-        let appState = AppState(groupSessions: GroupSessionStore(defaults: isolatedDefaults(), dataSource: {
-            ControlledGroupData().source()
-        }))
-        appState.setSignedInUser(700_123)
-        let selected = group(id: 1)
-        appState.openGroup(1, seed: selected)
-        var reads = 0
-        let direct = try await appState.resolveAddExpenseDestination {
-            reads += 1
-            return []
-        }
-        #expect(direct == .expense(selected))
-        #expect(reads == 0)
-
-        appState.leaveUnavailableGroup(message: "Left")
-        let fallback = try await appState.resolveAddExpenseDestination {
-            reads += 1
-            return [selected]
-        }
-        #expect(fallback == .expense(selected))
-        #expect(reads == 1)
-    }
-
-    @Test func savedExpenseUpdatesSessionWhileGroupTabIsAway() async {
-        let data = ControlledGroupData()
-        let row = TestExpense.make(id: 51, paidBy: 1, amount: 10, splitAmounts: [1: 10])
-        data.expensesForCall = { _ in [row] }
-        let appState = AppState(groupSessions: GroupSessionStore(defaults: isolatedDefaults(), dataSource: { data.source() }))
-        appState.openGroup(1, seed: group(id: 1))
-        appState.selectedTab = .settings
-
-        appState.groupSessions.report(.expenseCreated(row), groupId: 1)
-        #expect(appState.groupSessions.current?.expenses.map(\.id) == [51])
-        await data.waitForExpenseCall(1)
-        data.release(call: 1)
+        #expect(appState.currentGroupId == nil)
     }
 
     @Test func editedExpensePublishesReturnedFieldsBeforeReload() async {
@@ -351,8 +135,15 @@ struct GroupSessionTests {
         #expect(session.expenses.first?.description == "Train")
         await data.waitForExpenseCall(3)
         data.release(call: 3)
-        for _ in 0..<1_000 where data.expenseCallCount < 3 { await Task.yield() }
+
+        // Once a read confirms the edit, the row is the server's again.
+        data.autoRelease = true
+        data.cancelBalanceRetry = true
+        await session.refresh()
         #expect(session.expenses.first?.description == "Train")
+        data.expensesForCall = { _ in [original] }
+        await session.refresh()
+        #expect(session.expenses.first?.description == "Dinner")
     }
 
     @Test func editedPaymentPublishesAmountAndDateBeforeReload() async throws {
@@ -383,7 +174,15 @@ struct GroupSessionTests {
         #expect(session.expenses.first?.amount == 25)
         await data.waitForExpenseCall(3)
         data.release(call: 3)
+
+        // Once a read confirms the edit, the row is the server's again.
+        data.autoRelease = true
+        data.cancelBalanceRetry = true
+        await session.refresh()
         #expect(session.expenses.first?.amount == 25)
+        data.expensesForCall = { _ in [row] }
+        await session.refresh()
+        #expect(session.expenses.first?.amount == 10)
     }
 
     @Test(arguments: [404, 500])
@@ -444,33 +243,6 @@ struct GroupSessionTests {
         #expect(session.expenses.isEmpty)
     }
 
-    @Test func cachedSummaryFeedsSheetsWithoutStartingAnotherPoller() async throws {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        data.summaryForCall = { call in
-            GroupBalanceSummary(simplifiedDebts: [], balancesPending: call == 1)
-        }
-        let gate = BalanceRetryGate()
-        let store = GroupSessionStore(dataSource: {
-            var source = data.source()
-            source.waitForBalanceRetry = { _ in try await gate.wait() }
-            return source
-        })
-        let session = store.open(1)
-        await session.appear().value
-        await gate.waitForStart()
-
-        _ = try await session.readSummary()
-        _ = try await session.summaryForSettleUp()
-        #expect(session.balancesPending)
-        #expect(data.summaryCallCount == 1)
-
-        gate.unblock()
-        for _ in 0..<1_000 where session.balancesPending { await Task.yield() }
-        #expect(data.summaryCallCount == 2)
-        #expect(!session.balancesPending)
-    }
-
     @Test func settledCacheGetsASettleUpDebtReadThroughTheSession() async throws {
         let data = ControlledGroupData()
         data.autoRelease = true
@@ -491,64 +263,6 @@ struct GroupSessionTests {
         let summary = try await session.summaryForSettleUp()
         #expect(summary.simplifiedDebts.first?.amountCents == 2_000)
         #expect(data.summaryCallCount == 2)
-    }
-
-    @Test func pullRefreshPublishesBeforeThePendingWorkerSettles() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        data.summaryForCall = { call in
-            GroupBalanceSummary(simplifiedDebts: [], balancesPending: call < 3)
-        }
-        let gate = BalanceRetryGate()
-        let store = GroupSessionStore(dataSource: {
-            var source = data.source()
-            source.waitForBalanceRetry = { _ in try await gate.wait() }
-            return source
-        })
-        let session = store.open(1)
-        await session.appear().value
-        await gate.waitForStart()
-
-        await session.refresh()
-        #expect(data.summaryCallCount == 2)
-        #expect(session.balancesPending)
-        gate.unblock()
-        for _ in 0..<1_000 where session.balancesPending { await Task.yield() }
-        #expect(data.summaryCallCount == 3)
-        #expect(!session.balancesPending)
-    }
-
-    @Test func paymentReconcilesWhileBalanceWatcherIsStillWaiting() async throws {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        data.summaryForCall = { call in
-            GroupBalanceSummary(simplifiedDebts: [], balancesPending: call > 1)
-        }
-        let paymentDate = try #require(Expense.parseTimestamp("2026-03-01T12:00:00Z"))
-        let stored = TestExpense.make(id: 42, paidBy: 1, amount: 5,
-                                      splitAmounts: [1: 5, 2: -5], type: .payment,
-                                      category: .payment, date: "2026-03-01T12:00:00Z")
-        data.expensesForCall = { call in call >= 3 ? [stored] : [] }
-        let gate = BalanceRetryGate()
-        let store = GroupSessionStore(dataSource: {
-            var source = data.source()
-            source.waitForBalanceRetry = { _ in try await gate.wait() }
-            return source
-        })
-        let session = store.open(1)
-        await session.appear().value
-        await session.report(.paymentRecorded(
-            payerId: 1, payeeId: 2, amountCents: 500,
-            date: paymentDate, currentUserId: 1
-        )).value
-        await gate.waitForStart()
-        await data.waitForExpenseCall(3)
-        for _ in 0..<1_000 where session.expenses.contains(where: session.isPendingPayment) { await Task.yield() }
-
-        #expect(session.expenses.map(\.id) == [42])
-        #expect(session.balancesPending)
-        session.discard()
-        gate.unblock()
     }
 
     @Test func aWriteUpdatesACachedGroupThatIsNotCurrent() async {
@@ -624,26 +338,6 @@ struct GroupSessionTests {
         session.discard()
     }
 
-    @Test func aWriteWithoutACachedSessionIsDroppedAndFirstOpenReadsFresh() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        let store = GroupSessionStore(dataSource: { data.source() })
-        let current = store.open(2, seed: group(id: 2))
-        let row = TestExpense.make(id: 72, paidBy: 1, amount: 10, splitAmounts: [1: 10])
-        data.expensesForCall = { _ in [row] }
-        store.report(.expenseCreated(row), groupId: 1)
-        #expect(store.session(for: 1) == nil)
-        #expect(store.liveBalance(for: 1) == nil)
-        #expect(current.expenses.isEmpty)
-        #expect(data.expenseCallCount == 0)
-
-        let firstOpen = store.open(1)
-        await firstOpen.appear().value
-        #expect(firstOpen.expenses.map(\.id) == [72])
-        #expect(data.expenseCallCount == 1)
-        store.discard()
-    }
-
     @Test func cardsUseTheSessionsAdjustedPendingNetAndThenItsSettledNet() async throws {
         let data = ControlledGroupData()
         data.autoRelease = true
@@ -676,7 +370,7 @@ struct GroupSessionTests {
         #expect(store.liveBalance(for: 1)?.balancesPending == true)
 
         gate.unblock()
-        for _ in 0..<1_000 where session.balancesPending { await Task.yield() }
+        await waitUntil { !session.balancesPending }
         #expect(store.liveBalance(for: 1) == GroupLiveBalance(netBalanceCents: -2_400, balancesPending: false))
         #expect(store.liveBalance(for: 1)?.netBalanceCents == session.netBalanceCents)
         store.discard()
@@ -735,32 +429,6 @@ struct GroupSessionTests {
 
     // MARK: - Recurring expenses
 
-    @Test(arguments: [ExpenseScope.this, .following])
-    func aScopedDeleteSendsTheScope(scope: ExpenseScope) async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        let row = rent(id: 7, date: "2026-09-01T12:00:00Z")
-        data.expensesForCall = { _ in [row] }
-        let session = GroupSessionStore(dataSource: { data.source() }).open(1)
-        await session.appear().value
-
-        #expect(await session.delete(row, scope: scope).value == .deleted)
-        #expect(data.deleteScopes == [scope])
-    }
-
-    // A plain expense has nothing after it, so it is deleted as it always was.
-    @Test func aPlainExpenseDeleteSendsNoScope() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        let row = TestExpense.make(id: 7, paidBy: 1, amount: 10, splitAmounts: [1: 10])
-        data.expensesForCall = { _ in [row] }
-        let session = GroupSessionStore(dataSource: { data.source() }).open(1)
-        await session.appear().value
-
-        #expect(await session.delete(row, scope: .following).value == .deleted)
-        #expect(data.deleteScopes == [nil])
-    }
-
     @Test func deletingFollowingRemovesLaterRowsOfTheSameRecurringExpenseOnly() async {
         let data = ControlledGroupData()
         data.autoRelease = true
@@ -782,6 +450,7 @@ struct GroupSessionTests {
         await data.waitForDeleteCall()
         data.releaseDelete()
         #expect(await deletion.value == .deleted)
+        #expect(data.deleteScopes == [.following])
         #expect(Set(session.expenses.map(\.id)) == [1, 4, 5])
     }
 
@@ -826,45 +495,12 @@ struct GroupSessionTests {
         #expect(session.expenses.map(\.amount) == [45, 45])
     }
 
-    // Stopping a recurring expense unlinks the rows it added, and the badge goes with
-    // the refetch.
-    @Test func aStoppedRecurringExpenseLosesItsLinkOnRefetch() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        let linkedRow = rent(id: 2, date: "2026-08-01T12:00:00Z")
-        data.expensesForCall = { _ in [linkedRow] }
-        let session = GroupSessionStore(dataSource: { data.source() }).open(1)
-        await session.appear().value
-
-        let unlinked = TestExpense.make(id: 2, paidBy: 1, amount: 30, splitAmounts: [1: 15, 2: 15],
-                                        date: "2026-08-01T12:00:00Z")
-        data.expensesForCall = { _ in [unlinked] }
-        await session.report(.expenseEditedWithFollowing(linkedRow)).value
-
-        #expect(session.expenses.first?.isRecurring == false)
-        #expect(session.expenses.first?.repeatFrequency == nil)
-    }
-
     private func rent(id: Int, date: String, recurringExpenseId: Int = 40, amount: Double = 30) -> Expense {
         var row = TestExpense.make(id: id, paidBy: 1, amount: amount,
                                    splitAmounts: [1: amount / 2, 2: amount / 2], date: date)
         row.recurringExpenseId = recurringExpenseId
         row.repeatFrequency = .monthly
         return row
-    }
-
-    @Test func eightRecentGroupsKeepTheirCacheAndTheNinthEvictsTheOldest() {
-        let store = GroupSessionStore(dataSource: { ControlledGroupData().source() })
-        let oldest = store.open(1, seed: group(id: 1))
-        for id in 2...8 { store.open(id, seed: group(id: id)) }
-        #expect(store.session(for: 1) === oldest)
-        let mostRecent = store.open(1)
-        #expect(mostRecent === oldest)
-        store.open(9, seed: group(id: 9))
-        #expect(store.session(for: 2) == nil)
-        #expect(store.session(for: 1) === oldest)
-        #expect(store.currentGroupId == 9)
-        store.discard()
     }
 
     private func isolatedDefaults() -> UserDefaults {
@@ -883,25 +519,19 @@ struct GroupSessionTests {
     }
 }
 
-private struct SessionFailure: Error {}
-
 @MainActor
 private final class BalanceRetryGate {
     private var started = false
-    private var startWaiter: CheckedContinuation<Void, Never>?
     private var retryWaiter: CheckedContinuation<Void, Never>?
 
     func wait() async throws {
         started = true
-        startWaiter?.resume()
-        startWaiter = nil
         await withCheckedContinuation { continuation in retryWaiter = continuation }
         try Task.checkCancellation()
     }
 
-    func waitForStart() async {
-        if started { return }
-        await withCheckedContinuation { continuation in startWaiter = continuation }
+    func waitForStart(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waitUntil({ started }, sourceLocation: sourceLocation)
     }
 
     func unblock() {

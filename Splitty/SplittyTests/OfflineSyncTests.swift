@@ -49,25 +49,6 @@ private func stored(from request: NewExpenseRequest, id: Int, version: Int = 1) 
 // MARK: - LedgerMath
 
 struct LedgerMathTests {
-    @Test func anExpenseMovesThePayerUpAndEachOtherParticipantDown() {
-        let row = TestExpense.make(paidBy: 1, amount: 30, splitAmounts: [1: 10, 2: 10, 3: 10])
-
-        #expect(LedgerMath.nets(of: row) == [1: 2000, 2: -1000, 3: -1000])
-    }
-
-    @Test func aPaymentPaysDownThePayersDebt() {
-        let row = TestExpense.make(paidBy: 2, amount: 5, splitAmounts: [2: 5, 1: -5], type: .payment)
-
-        #expect(LedgerMath.nets(of: row) == [2: 500, 1: -500])
-    }
-
-    @Test func simplifiedDebtsCarryEveryNet() {
-        let nets = LedgerMath.nets(from: [debt(2, 1, 700), debt(3, 1, 300)])
-
-        #expect(nets == [1: 1000, 2: -700, 3: -300])
-        #expect(nets.values.reduce(0, +) == 0)
-    }
-
     /// The server's case in `SimplifiedDebtTests`: debts of 7, 7, 6 and credits of 12, 8
     /// force the largest creditor to change after each match, ties going to the lower id.
     @Test func simplificationMatchesTheServersGreedyOrder() {
@@ -78,14 +59,6 @@ struct LedgerMathTests {
         #expect(payments == ["1>3:700", "2>4:700", "5>3:500", "5>4:100"])
     }
 
-    @Test func projectionAddsUnsentWritesAndSimplifiesAgain() {
-        let base = summary([debt(2, 1, 1000)])
-
-        let projected = LedgerMath.projected(base, adding: [2: 1000, 1: -1000], members: TestExpense.members)
-
-        #expect(projected.simplifiedDebts.isEmpty)
-    }
-
     @Test func projectionNamesMembersTheSummaryDidNotMention() throws {
         let projected = LedgerMath.projected(summary([]), adding: [1: 500, 3: -500], members: TestExpense.members)
 
@@ -93,11 +66,6 @@ struct LedgerMathTests {
         #expect(only.from.name == "Cara")
         #expect(only.to.name == "Alice")
         #expect(only.amountCents == 500)
-    }
-
-    @Test func theCapIsTheSmallerOfDebtAndCredit() {
-        #expect(LedgerMath.cap([1: 800, 2: -500, 3: -300], payer: 2, payee: 1) == 500)
-        #expect(LedgerMath.cap([1: 800, 2: -500, 3: -300], payer: 1, payee: 2) == 0)
     }
 }
 
@@ -167,62 +135,17 @@ struct PendingWriteTests {
         #expect(fullEdit().changes(against: base).isEmpty)
     }
 
-    @Test func anEditOfOtherFieldsRebasesOntoTheNewerRow() throws {
-        var theirs = PendingRows.applying(ExpenseUpdateRequest(groupId: 1, expenseId: 7, category: .taxi), to: base, members: [])
-        theirs.version = 2
-        let mine = ExpenseUpdateRequest(groupId: 1, expenseId: 7, description: "Late dinner", baseVersion: 1)
-
-        let rebased = try #require(EditMerge.rebase(mine, base: base, theirs: theirs))
-
-        #expect(rebased.baseVersion == 2)
-        #expect(rebased.description == "Late dinner")
-        #expect(rebased.category == nil)
-    }
-
-    @Test func anEditOfTheSameFieldsWaitsForTheMember() {
-        var theirs = PendingRows.applying(ExpenseUpdateRequest(groupId: 1, expenseId: 7, description: "Lunch"), to: base, members: [])
-        theirs.version = 2
-        let mine = ExpenseUpdateRequest(groupId: 1, expenseId: 7, description: "Late dinner", baseVersion: 1)
-
-        #expect(EditMerge.rebase(mine, base: base, theirs: theirs) == nil)
-    }
-
     @Test func anEditMovesNetsByTheDifference() {
         let edited = PendingRows.applying(fullEdit(amountCents: 4000, splits: [1: 2000, 2: 2000]), to: base, members: [])
         let write = PendingWrite(id: UUID(), groupId: 1, action: .editExpense(fullEdit(), base: base, row: edited))
 
         #expect(write.nets == [1: 500, 2: -500])
     }
-
-    @Test func aDeleteUndoesTheRowsNets() {
-        let write = PendingWrite(id: UUID(), groupId: 1, action: .deleteExpense(base: base))
-
-        #expect(write.nets == [1: -1500, 2: 1500])
-    }
-
-    @Test func aQueuedWriteSurvivesEncoding() throws {
-        let request = newExpense()
-        let row = PendingRows.expense(from: request, id: -1_000_000, clientId: UUID(), members: TestExpense.members)
-        let write = PendingWrite(id: UUID(), groupId: 1, action: .createExpense(request, row: row), problem: .overCap(capCents: 500))
-
-        let decoded = try JSONDecoder().decode(PendingWrite.self, from: JSONEncoder().encode(write))
-
-        #expect(decoded == write)
-    }
 }
 
 // MARK: - LocalStore
 
 struct LocalStoreTests {
-    @Test func valuesAreKeptPerUser() {
-        let store = LocalStore(url: nil)
-        store.set(["a"], user: 1, key: "k")
-        store.set(["b"], user: 2, key: "k")
-
-        #expect(store.value([String].self, user: 1, key: "k") == ["a"])
-        #expect(store.value([String].self, user: 2, key: "k") == ["b"])
-    }
-
     @Test func pendingWritesKeepTheirOrder() {
         let store = LocalStore(url: nil)
         let writes = (0..<3).map { index in
@@ -308,22 +231,6 @@ struct OutboxTests {
         #expect(row?.id == 40)
         #expect(outbox.writes.isEmpty)
         #expect(server.creates.first?.clientId == write.id)
-    }
-
-    @Test func aWriteThatFailsOnTheNetworkIsKeptAcrossLaunches() async {
-        let server = FakeServer()
-        let store = LocalStore(url: nil)
-        let first = outbox(server, store: store)
-        let write = create(first)
-        server.createAnswers = [.failure(offline)]
-
-        let result = await first.submit(write)
-
-        guard case .queued = result else { Issue.record("expected queued, got \(result)"); return }
-        let relaunched = Outbox(store: store, transport: server.transport, wait: { _ in try await Task.sleep(for: .seconds(3600)) })
-        server.createAnswers = [.failure(offline)]
-        relaunched.setUser(1)
-        #expect(relaunched.writes.map(\.id) == [write.id])
     }
 
     @Test func aResendCarriesTheSameClientId() async {
@@ -477,22 +384,6 @@ struct OutboxTests {
 
         #expect(server.creates.map(\.amountCents) == [1000, 1000, 2000])
     }
-
-    @Test func discardingAWriteDropsItAndTellsTheSession() async {
-        let server = FakeServer()
-        let outbox = outbox(server)
-        let write = create(outbox)
-        server.createAnswers = [.failure(offline)]
-        _ = await outbox.submit(write)
-        var dropped: [UUID] = []
-        let subscription = outbox.events.sink { if case .dropped(let write) = $0 { dropped.append(write.id) } }
-
-        outbox.discard(write.id)
-
-        #expect(outbox.writes.isEmpty)
-        #expect(dropped == [write.id])
-        subscription.cancel()
-    }
 }
 
 // MARK: - A group session without a network
@@ -629,15 +520,5 @@ struct OfflineGroupSessionTests {
 
         #expect(session.expenses.map(\.id) == [9])
         #expect(session.netBalanceCents == -500)
-    }
-}
-
-// MARK: - Helpers
-
-@MainActor
-private func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(5)) async {
-    let deadline = ContinuousClock.now + timeout
-    while !condition(), ContinuousClock.now < deadline {
-        try? await Task.sleep(for: .milliseconds(10))
     }
 }

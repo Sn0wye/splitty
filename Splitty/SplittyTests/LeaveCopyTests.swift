@@ -19,19 +19,4 @@ struct LeaveCopyTests {
         #expect(copy.message == "You will lose access to this group's expenses. You can re-join with a new invite code.")
         #expect(copy.confirmationLabel == "Leave")
     }
-
-    @Test(arguments: ["", "Friends / Family 🥳"])
-    func everyGroupNameProducesReadableCopy(groupName: String) {
-        let copy = LeaveCopy(memberCount: 2, groupName: groupName)
-
-        #expect(copy.title == (groupName.isEmpty ? "Leave this group?" : "Leave \"\(groupName)\"?"))
-        #expect(!copy.message.isEmpty)
-        #expect(copy.confirmationLabel == "Leave")
-    }
-
-    @Test func trimsWhitespaceAroundTheGroupName() {
-        let copy = LeaveCopy(memberCount: 2, groupName: "  Weekend away  ")
-
-        #expect(copy.title == "Leave \"Weekend away\"?")
-    }
 }

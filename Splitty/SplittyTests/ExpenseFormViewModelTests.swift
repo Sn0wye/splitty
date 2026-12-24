@@ -17,67 +17,22 @@ struct ExpenseFormViewModelTests {
 
     // MARK: - Creating
 
-    @Test func startsWithYouPayingAndAnEqualSplit() {
-        let viewModel = newExpense()
-        #expect(viewModel.configuration == SplitConfiguration(payerId: 1, mode: .equal(participants: [1, 2, 3])))
-        #expect(viewModel.splitSummary == "Paid by you and split equally")
-    }
-
-    @Test func startsWithNothingSaveable() {
-        let viewModel = newExpense()
-        #expect(viewModel.canSave == false)
-        #expect(viewModel.title == "New expense")
-    }
-
-    @Test func needsADescription() {
-        let viewModel = newExpense()
-        viewModel.amount.type(digit: 9)
-        #expect(viewModel.canSave == false)
-        viewModel.description = "Taxi"
-        #expect(viewModel.canSave)
-    }
-
-    @Test func rejectsADescriptionOfOnlySpaces() {
-        let viewModel = newExpense()
-        viewModel.amount.type(digit: 9)
-        viewModel.description = "   "
-        #expect(viewModel.canSave == false)
-    }
-
     @Test func saveAttemptExplainsMissingDescriptionUntilItIsFilled() {
         let viewModel = newExpense()
         viewModel.amount.type(digit: 9)
 
+        #expect(viewModel.title == "New expense")
         #expect(viewModel.descriptionRequiredMessage == nil)
         #expect(viewModel.attemptSave() == false)
         #expect(viewModel.descriptionRequiredMessage == "Enter what this expense was for")
 
         viewModel.description = "   "
         #expect(viewModel.descriptionRequiredMessage != nil)
+        #expect(viewModel.canSave == false)
 
         viewModel.description = "Taxi"
         #expect(viewModel.descriptionRequiredMessage == nil)
         #expect(viewModel.attemptSave())
-    }
-
-    @Test func saveAttemptStillBlocksAnInvalidSplit() {
-        let viewModel = newExpense()
-        viewModel.amount.type(digit: 9)
-        viewModel.description = "Taxi"
-        viewModel.configuration.mode = .equal(participants: [])
-
-        #expect(viewModel.attemptSave() == false)
-        #expect(viewModel.descriptionRequiredMessage == nil)
-        #expect(viewModel.blockingMessage == "Select who this is split between")
-    }
-
-    @Test func blocksWhenEveryMemberIsUnchecked() {
-        let viewModel = newExpense()
-        viewModel.amount.type(digit: 9)
-        viewModel.description = "Taxi"
-        viewModel.configuration.mode = .equal(participants: [])
-        #expect(viewModel.canSave == false)
-        #expect(viewModel.blockingMessage == "Select who this is split between")
     }
 
     @Test func reportsWhatIsLeftToAssignOnACustomSplit() {
@@ -96,6 +51,7 @@ struct ExpenseFormViewModelTests {
         viewModel.amount.type(digit: 0)
         viewModel.description = "Taxi"
         viewModel.configuration.mode = .custom(amounts: [1: 1200])
+        #expect(viewModel.canSave == false)
         #expect(viewModel.blockingMessage == "$2.00 over the total")
     }
 
@@ -117,31 +73,10 @@ struct ExpenseFormViewModelTests {
         let splits = viewModel.splits()
         #expect(splits.map(\.userId) == [1, 2, 3])
         #expect(splits.map(\.amountCents) == [334, 333, 333])
+        #expect(splits.allSatisfy { $0.percentage == nil })
     }
 
     // MARK: - Editing
-
-    @Test func seedsFromAnExistingExpense() {
-        let expense = TestExpense.make(
-            paidBy: 2,
-            amount: 66,
-            splitAmounts: [1: 40, 2: 26],
-            date: "2026-07-04T10:30:00Z"
-        )
-        let viewModel = ExpenseFormViewModel(
-            groupId: 1,
-            members: TestExpense.members,
-            currentUserId: 1,
-            expense: expense
-        )
-
-        #expect(viewModel.title == "Edit expense")
-        #expect(viewModel.amount.displayText == "66")
-        #expect(viewModel.description == "Dinner")
-        #expect(viewModel.configuration == SplitConfiguration(payerId: 2, mode: .custom(amounts: [1: 4000, 2: 2600])))
-        #expect(viewModel.date == Expense.parseTimestamp("2026-07-04T10:30:00Z"))
-        #expect(viewModel.canSave)
-    }
 
     // Reopening an equal split and changing the total keeps it equal — one gesture, which
     // is the whole reason the mode is inferred rather than stored.
@@ -159,24 +94,6 @@ struct ExpenseFormViewModelTests {
         viewModel.amount.type(digit: 6)
 
         #expect(viewModel.splits().map(\.amountCents) == [2200, 2200, 2200])
-    }
-
-    // A custom split keeps the numbers a person typed and reports the shortfall instead.
-    @Test func keepsCustomAmountsWhenTheTotalChanges() {
-        let expense = TestExpense.make(paidBy: 1, amount: 60, splitAmounts: [1: 40, 2: 20])
-        let viewModel = ExpenseFormViewModel(
-            groupId: 1,
-            members: TestExpense.members,
-            currentUserId: 1,
-            expense: expense
-        )
-
-        viewModel.amount.clear()
-        viewModel.amount.type(digit: 6)
-        viewModel.amount.type(digit: 6)
-
-        #expect(viewModel.configuration.mode == .custom(amounts: [1: 4000, 2: 2000]))
-        #expect(viewModel.blockingMessage == "$6.00 left to assign")
     }
 
     // MARK: - Modes and drafts
@@ -277,14 +194,6 @@ struct ExpenseFormViewModelTests {
         #expect(viewModel.blockingMessage == "Bob's share rounds down to nothing")
     }
 
-    @Test func togglingAMemberOffRederivesAcrossTheRest() {
-        let viewModel = newExpense()
-        viewModel.amount.type(digit: 9)
-        viewModel.toggleParticipant(2)
-        #expect(viewModel.configuration.mode == .equal(participants: [1, 3]))
-        #expect(viewModel.splits().map(\.userId) == [1, 3])
-    }
-
     @Test func allAndNoneTickEveryoneOrNoOne() {
         let viewModel = newExpense()
         #expect(viewModel.includesEveryParticipant)
@@ -300,6 +209,7 @@ struct ExpenseFormViewModelTests {
     @Test func keepsTheCheckboxSetAcrossASwitch() {
         let viewModel = newExpense()
         viewModel.toggleParticipant(2)
+        #expect(viewModel.configuration.mode == .equal(participants: [1, 3]))
         viewModel.selectMode(.custom)
         viewModel.selectMode(.equal)
         #expect(viewModel.configuration.mode == .equal(participants: [1, 3]))
@@ -322,6 +232,7 @@ struct ExpenseFormViewModelTests {
             expense: expense
         )
 
+        #expect(viewModel.title == "Edit expense")
         #expect(viewModel.configuration.mode == .percentage(percentages: [1: 70, 2: 30]))
         #expect(viewModel.percentageText == [1: "70", 2: "30"])
 

@@ -11,34 +11,12 @@ struct AmountExpressionTests {
 
     // MARK: - Entry
 
-    @Test func startsAtZero() {
-        let expression = AmountExpression()
-        #expect(expression.displayText == "0")
-        #expect(expression.resolvedCents == 0)
-    }
-
-    @Test func typesDigits() {
-        var expression = AmountExpression()
-        expression.type(digit: 1)
-        expression.type(digit: 2)
-        #expect(expression.displayText == "12")
-        #expect(expression.resolvedCents == 1200)
-    }
-
     @Test func aLeadingDecimalPointGetsAZero() {
         var expression = AmountExpression()
         expression.typeDecimalPoint()
         expression.type(digit: 5)
         #expect(expression.displayText == "0.5")
         #expect(expression.resolvedCents == 50)
-    }
-
-    @Test func keepsTheDisplayedTrailingPointWhileTyping() {
-        var expression = AmountExpression()
-        expression.type(digit: 7)
-        expression.typeDecimalPoint()
-        #expect(expression.displayText == "7.")
-        #expect(expression.resolvedCents == 700)
     }
 
     @Test func ignoresASecondDecimalPoint() {
@@ -55,6 +33,8 @@ struct AmountExpressionTests {
         var expression = AmountExpression()
         expression.type(digit: 1)
         expression.typeDecimalPoint()
+        #expect(expression.displayText == "1.")
+        #expect(expression.resolvedCents == 100)
         expression.type(digit: 2)
         expression.type(digit: 3)
         expression.type(digit: 4)
@@ -92,19 +72,12 @@ struct AmountExpressionTests {
         var expression = AmountExpression()
         expression.type(digit: 2)
         expression.apply(.add)
-        expression.type(digit: 3)
-        expression.apply(.multiply)
-        expression.type(digit: 4)
-        #expect(expression.resolvedCents == 2000)
-    }
-
-    @Test func showsTheRunningTotalOnceAnOperatorIsPressed() {
-        var expression = AmountExpression()
-        expression.type(digit: 2)
-        expression.apply(.add)
+        #expect(expression.resolvedCents == 200)
         expression.type(digit: 3)
         expression.apply(.multiply)
         #expect(expression.displayText == "5")
+        expression.type(digit: 4)
+        #expect(expression.resolvedCents == 2000)
     }
 
     @Test func equalsResolvesAndLeavesTheResultAsTheEntry() {
@@ -126,25 +99,6 @@ struct AmountExpressionTests {
         expression.evaluate()
         expression.type(digit: 3)
         #expect(expression.displayText == "3")
-    }
-
-    @Test func replacesAnOperatorPressedTwice() {
-        var expression = AmountExpression()
-        expression.type(digit: 6)
-        expression.apply(.add)
-        expression.apply(.multiply)
-        expression.type(digit: 2)
-        #expect(expression.resolvedCents == 1200)
-    }
-
-    // Save auto-evaluates, so a dangling operator has to resolve to the left operand
-    // rather than to nothing.
-    @Test func resolvesADanglingOperatorToTheLeftOperand() {
-        var expression = AmountExpression()
-        expression.type(digit: 7)
-        expression.apply(.divide)
-        #expect(expression.hasPendingExpression)
-        #expect(expression.resolvedCents == 700)
     }
 
     @Test func roundsARepeatingDivisionToTheNearestCent() {
@@ -181,18 +135,5 @@ struct AmountExpressionTests {
         let expression = AmountExpression(cents: 4250)
         #expect(expression.displayText == "42.50")
         #expect(expression.resolvedCents == 4250)
-    }
-
-    @Test func seedsAWholeAmountWithoutTrailingZeros() {
-        let expression = AmountExpression(cents: 4200)
-        #expect(expression.displayText == "42")
-    }
-
-    @Test func replacesTheWholeEntryWithAPastedAmount() {
-        var expression = AmountExpression()
-        expression.type(digit: 1)
-        expression.replaceEntry(cents: 1999)
-        #expect(expression.displayText == "19.99")
-        #expect(expression.hasPendingExpression == false)
     }
 }

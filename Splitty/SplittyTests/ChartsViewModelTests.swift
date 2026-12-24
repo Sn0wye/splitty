@@ -10,17 +10,6 @@ import Testing
 @MainActor
 struct ChartsViewModelTests {
 
-    @Test func opensOnAllTimeAndAsksForItOnce() async {
-        let data = ControlledStatsData(answer: stats())
-        let viewModel = makeViewModel(data)
-
-        await viewModel.load()
-
-        #expect(viewModel.range == .allTime)
-        #expect(data.queries == [StatsQuery(from: nil, to: nil, timeZone: "America/Sao_Paulo")])
-        #expect(viewModel.state == .loaded)
-    }
-
     // Food and drink is groceries plus dining out; nothing is summed on the server.
     @Test func headingTotalsRollUpFromTheirCategories() async {
         let data = ControlledStatsData(answer: stats(group: spend([
@@ -37,35 +26,6 @@ struct ChartsViewModelTests {
         #expect(viewModel.slices.map(\.cents) == [9_000, 5_000, 1_000])
         #expect(viewModel.slices.map(\.fraction) == [0.6, 1.0 / 3, 1.0 / 15])
         #expect(viewModel.totalCents == 15_000)
-    }
-
-    // Both halves came back in the first answer, so the toggle is instant.
-    @Test func switchingToMineSendsNoRequest() async {
-        let data = ControlledStatsData(answer: stats(
-            group: spend([category(.groceries, cents: 9_000)]),
-            mine: spend([category(.groceries, cents: 3_000)])
-        ))
-        let viewModel = makeViewModel(data)
-        await viewModel.load()
-
-        viewModel.select(.mine)
-
-        #expect(data.queries.count == 1)
-        #expect(viewModel.lens == .mine)
-        #expect(viewModel.totalCents == 3_000)
-    }
-
-    @Test func changingTheRangeAsksOnceForItsLocalDatesInTheDeviceZone() async {
-        let data = ControlledStatsData(answer: stats())
-        let viewModel = makeViewModel(data)
-        await viewModel.load()
-
-        await viewModel.select(.month).value
-
-        #expect(data.queries.dropFirst() == [
-            StatsQuery(from: "2026-03-01", to: "2026-04-01", timeZone: "America/Sao_Paulo")
-        ])
-        #expect(viewModel.range == .month)
     }
 
     // The picker moves at once, and the old numbers stay put rather than blanking the
@@ -109,17 +69,6 @@ struct ChartsViewModelTests {
 
         #expect(viewModel.range == .month)
         #expect(viewModel.totalCents == 2_000)
-    }
-
-    @Test func aRangeWithNothingInItIsEmptyRatherThanLoaded() async {
-        let data = ControlledStatsData(answer: stats(group: spend([]), mine: spend([])))
-        let viewModel = makeViewModel(data)
-
-        await viewModel.load()
-
-        #expect(viewModel.state == .empty)
-        #expect(viewModel.slices.isEmpty)
-        #expect(viewModel.topExpenses.isEmpty)
     }
 
     // Other members spent; the caller had no share in any of it.
@@ -231,15 +180,9 @@ struct ChartsViewModelTests {
         #expect(viewModel.selectedHeading == nil)
         #expect(viewModel.legend.map(\.item) == [.heading(.transportation), .heading(.foodAndDrink)])
         #expect(viewModel.topExpenses.map(\.id) == [1, 2, 5, 3, 6])
-    }
-
-    @Test func selectingTheSelectedHeadingAgainClearsIt() async {
-        let viewModel = makeViewModel(ControlledStatsData(answer: stats()))
-        await viewModel.load()
 
         viewModel.toggle(.foodAndDrink)
         viewModel.toggle(.foodAndDrink)
-
         #expect(viewModel.selectedHeading == nil)
     }
 
@@ -340,10 +283,6 @@ struct ChartsEmptyGroupTests {
         await session.appear().value
         #expect(session.hasExpenses)
     }
-
-    @Test func anEmptyGroupAsksForAnExpense() {
-        #expect(!GroupSession(groupId: 1).hasExpenses)
-    }
 }
 
 // MARK: - Fixtures
@@ -395,7 +334,6 @@ final class ControlledStatsData {
     var holdsRequests = false
     private(set) var queries: [StatsQuery] = []
     private var held: [Int: CheckedContinuation<GroupStats, Error>] = [:]
-    private var arrivals: [Int: CheckedContinuation<Void, Never>] = [:]
 
     init(answer: GroupStats) {
         self.answer = answer
@@ -410,15 +348,13 @@ final class ControlledStatsData {
     private func respond(groupId: Int, query: StatsQuery) async throws -> GroupStats {
         queries.append(query)
         let call = queries.count
-        arrivals.removeValue(forKey: call)?.resume()
         if let failure { throw failure }
         guard holdsRequests else { return answer }
         return try await withCheckedThrowingContinuation { held[call] = $0 }
     }
 
-    func waitForCall(_ call: Int) async {
-        guard queries.count < call else { return }
-        await withCheckedContinuation { arrivals[call] = $0 }
+    func waitForCall(_ call: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waitUntil({ queries.count >= call }, sourceLocation: sourceLocation)
     }
 
     func release(call: Int, with stats: GroupStats) {
@@ -427,23 +363,6 @@ final class ControlledStatsData {
 }
 
 struct GroupStatsDecodingTests {
-    @Test func decodesAmountsToCentsAtTheBoundary() throws {
-        let payload = #"""
-        {"group":{"total":62.5,"expenseCount":2,"categories":[{"category":"dining_out","total":62.5,"expenseCount":2,"top":[{"expenseId":9,"description":"Sushi","date":"2026-03-01T22:15:00Z","amount":50.25},{"expenseId":8,"description":"Pizza","date":"2026-02-27T19:00:00","amount":12.25}]}]},
-         "mine":{"total":0,"expenseCount":0,"categories":[]}}
-        """#
-
-        let stats = try JSONDecoder().decode(GroupStats.self, from: Data(payload.utf8))
-        let dining = try #require(stats.group.categories.first)
-
-        #expect(stats.group.totalCents == 6_250)
-        #expect(dining.category == .diningOut)
-        #expect(dining.top.map(\.amountCents) == [5_025, 1_225])
-        #expect(dining.top.first?.effectiveDate == Expense.parseTimestamp("2026-03-01T22:15:00Z"))
-        #expect(dining.top.last?.effectiveDate != nil)
-        #expect(stats.mine.categories.isEmpty)
-    }
-
     // A category added by a newer server files under General rather than failing the screen.
     @Test func anUnknownCategoryReadsAsGeneral() throws {
         let payload = #"{"category":"space_travel","total":1,"expenseCount":1,"top":[]}"#

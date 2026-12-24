@@ -5,19 +5,12 @@ import Testing
 struct SettledCoinMotionTests {
     private let frames = stride(from: 0.0, through: 1.5, by: 1.0 / 240)
 
-    @Test func theHalvesNeverTravelPastTheJoinedPosition() {
-        for time in frames {
-            if let progress = SettledCoinMotion.closeProgress(at: time) {
-                #expect(progress >= 0 && progress <= 1)
-            }
-        }
-    }
-
     @Test func theHalvesStopAtFirstContact() {
         let contact = frames.first { SettledCoinMotion.closeProgress(at: $0) == nil }
         // A 0.5 response at 0.55 damping first reaches its target after about 0.2 s.
         #expect(contact.map { $0 > 0.15 && $0 < 0.25 } == true)
         #expect(frames.filter { $0 > contact! }.allSatisfy { SettledCoinMotion.closeProgress(at: $0) == nil })
+        #expect(frames.compactMap(SettledCoinMotion.closeProgress(at:)).allSatisfy { (0...1).contains($0) })
     }
 
     @Test func theCoinSwellsOnceDipsAndSettles() {

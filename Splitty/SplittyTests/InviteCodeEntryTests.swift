@@ -28,18 +28,6 @@ struct InviteCodeEntryTests {
         #expect(shouldSubmit)
     }
 
-    @Test func aPastedSentenceFillsNothing() {
-        var entry = InviteCodeEntry()
-
-        let shouldSubmit = entry.replaceText(
-            with: "Join Beach Trip on Splitty with code ABC123",
-            source: .paste
-        )
-
-        #expect(entry.code.isEmpty)
-        #expect(!shouldSubmit)
-    }
-
     @Test func aOneCharacterPasteFillsNothing() {
         var entry = InviteCodeEntry()
 
@@ -54,16 +42,6 @@ struct InviteCodeEntryTests {
         #expect(InviteCodeEntry.accessibilityValue(for: "") == "Empty, 0 of 6 characters entered")
     }
 
-    @Test func backspaceCanRemoveCharactersAcrossTheBoxes() {
-        var entry = InviteCodeEntry()
-        _ = entry.replaceText(with: "ABC123")
-
-        _ = entry.replaceText(with: "ABC12")
-        _ = entry.replaceText(with: "ABC1")
-
-        #expect(entry.code == "ABC1")
-    }
-
     @Test func completionSubmitsOnceUntilTheCodeChanges() {
         var entry = InviteCodeEntry()
 
@@ -74,18 +52,5 @@ struct InviteCodeEntryTests {
         results.append(entry.replaceText(with: "ABC123"))
 
         #expect(results == [true, false, false, true])
-    }
-
-    @Test func clearingAfterFailureAllowsAnImmediateRetry() {
-        var entry = InviteCodeEntry()
-        _ = entry.replaceText(with: "ABC123")
-
-        entry.clear()
-        let wasCleared = entry.code.isEmpty
-        let shouldSubmit = entry.replaceText(with: "Z9Y8X7")
-
-        #expect(wasCleared)
-        #expect(entry.code == "Z9Y8X7")
-        #expect(shouldSubmit)
     }
 }

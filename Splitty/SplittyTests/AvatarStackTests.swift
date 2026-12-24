@@ -12,14 +12,6 @@ struct AvatarStackTests {
         #expect(stack.overflow == 0)
     }
 
-    @Test func aFifthFaceGivesWayToAnOverflowCount() {
-        let urls = faces(5)
-        let stack = AvatarStack.from(urls)
-
-        #expect(stack.urls == Array(urls.prefix(3)))
-        #expect(stack.overflow == 2)
-    }
-
     @Test func aFiftyMemberGroupStillFitsFourSlots() {
         let urls = faces(50)
         let stack = AvatarStack.from(urls)

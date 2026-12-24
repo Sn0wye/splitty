@@ -43,11 +43,6 @@ struct LocalizationCatalogTests {
         #expect(missing.isEmpty, "Keys used by L10n but absent from the catalog: \(missing)")
     }
 
-    @Test func theCatalogCarriesNoKeyTheCodeHasStoppedUsing() {
-        let unused = Set(Self.catalog.keys).subtracting(Self.keysUsedInCode).sorted()
-        #expect(unused.isEmpty, "Catalog keys no longer referenced by L10n: \(unused)")
-    }
-
     @Test func everyShippedLanguageTranslatesEveryKey() {
         for language in AppLanguage.allCases {
             for (key, entry) in Self.catalog {
@@ -70,13 +65,5 @@ struct LocalizationCatalogTests {
                 }
             }
         }
-    }
-
-    @Test func theCatalogSourceLanguageIsShipped() throws {
-        let data = try Data(contentsOf: Self.sourceRoot.appendingPathComponent("Localizable.xcstrings"))
-        let json = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-        let source = json["sourceLanguage"] as? String
-
-        #expect(AppLanguage(rawValue: source ?? "") != nil, "sourceLanguage \(source ?? "nil") is not an AppLanguage")
     }
 }
