@@ -524,6 +524,9 @@ enum L10n {
 
     enum Category {
         static var title: String { text("category.title", default: "Categories") }
+        static func noResultsDetail(_ query: String) -> String {
+            format("category.no_results_detail", default: "No category matches “%@”.", query)
+        }
         static var general: String { text("category.general", default: "General") }
         static var games: String { text("category.games", default: "Games") }
         static var movies: String { text("category.movies", default: "Movies") }
