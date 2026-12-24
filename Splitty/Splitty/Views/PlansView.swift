@@ -55,7 +55,7 @@ struct PlansScreen<Detail: View>: View {
 private struct InstallmentsSection: View {
     let state: PlansViewModel.InstallmentsState
     let onOpenPlan: (RecurringPlan) -> Void
-    let onRetry: () -> Void
+    let onRetry: () async -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -66,15 +66,9 @@ private struct InstallmentsSection: View {
                 SplittyLoader(size: 32)
                     .frame(maxWidth: .infinity)
                     .padding(32)
-            case .failed(let message):
-                VStack(alignment: .leading, spacing: 12) {
-                    Label(message, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
-                    Button(action: onRetry) { Text(L10n.Common.tryAgain) }
-                        .buttonStyle(.bordered)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
+            case .failed(let failure):
+                LoadFailureView(failure: failure, title: L10n.Plans.loadFailed, retry: onRetry)
+                    .padding(.bottom, 32)
             case .empty:
                 EmptyStateView(
                     symbol: "repeat",

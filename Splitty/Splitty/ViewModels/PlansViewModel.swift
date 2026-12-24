@@ -21,7 +21,7 @@ final class PlansViewModel: ObservableObject {
         case loading
         case loaded([RecurringPlan])
         case empty
-        case failed(String)
+        case failed(LoadFailure)
     }
 
     let groupId: Int
@@ -49,7 +49,7 @@ final class PlansViewModel: ObservableObject {
             installments = plans.isEmpty ? .empty : .loaded(plans)
         } catch {
             guard generation == loadGeneration, !error.isCancellation else { return }
-            installments = .failed(error.displayMessage)
+            installments = .failed(LoadFailure(error))
         }
     }
 }

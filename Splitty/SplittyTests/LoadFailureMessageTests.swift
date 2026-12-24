@@ -39,29 +39,29 @@ struct LoadFailureMessageTests {
     }
 
     @Test func theGroupsListSaysSplittyCouldNotBeReached() async {
-        #expect(await groupsList(failingWith: offline).errorMessage == Self.unreachable)
+        #expect(await groupsList(failingWith: offline).failure == LoadFailure(offline))
     }
 
     @Test func aGroupSaysSplittyCouldNotBeReached() async {
-        #expect(await session(group: offline, expenses: offline).errorMessage == Self.unreachable)
+        #expect(await session(group: offline, expenses: offline).loadFailure == LoadFailure(offline))
     }
 
     @Test(.appLanguage(.brazilianPortuguese))
     func bothFollowTheAppLanguage() async {
         let message = "Não foi possível acessar o Splitty. Verifique sua conexão e tente novamente."
-        #expect(await groupsList(failingWith: offline).errorMessage == message)
-        #expect(await session(expenses: offline).errorMessage == message)
+        #expect(await groupsList(failingWith: offline).failure?.message == message)
+        #expect(await session(expenses: offline).loadFailure?.message == message)
     }
 
     @Test func theServersOwnMessageIsShownAsItIs() async {
-        #expect(await groupsList(failingWith: refused).errorMessage == "Splitty is down for maintenance.")
-        #expect(await session(expenses: refused).errorMessage == "Splitty is down for maintenance.")
+        #expect(await groupsList(failingWith: refused).failure == LoadFailure(message: "Splitty is down for maintenance."))
+        #expect(await session(expenses: refused).loadFailure == LoadFailure(message: "Splitty is down for maintenance."))
     }
 
     @Test func aCancelledReadIsNotAnError() async {
         for error in [CancellationError(), APIError.networkError(URLError(.cancelled))] as [Error] {
-            #expect(await groupsList(failingWith: error).errorMessage == nil)
-            #expect(await session(group: error, expenses: error).errorMessage.isEmpty)
+            #expect(await groupsList(failingWith: error).failure == nil)
+            #expect(await session(group: error, expenses: error).loadFailure == nil)
         }
     }
 
@@ -73,7 +73,7 @@ struct LoadFailureMessageTests {
 
         #expect(viewModel.groups.map(\.id) == [1])
         #expect(viewModel.savedAt != nil)
-        #expect(viewModel.errorMessage == nil)
+        #expect(viewModel.failure == nil)
     }
 
     @Test func theGroupFormAndTheInviteCodeSayItToo() {

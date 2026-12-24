@@ -145,23 +145,19 @@ struct ChartsView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 220)
 
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: 12) {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
-
-                Button {
-                    Task { await viewModel.load() }
-                } label: {
-                    Text(L10n.Common.tryAgain)
-                }
-                .buttonStyle(.bordered)
+        case .failed(let failure):
+            LoadFailureView(failure: failure, title: L10n.Charts.loadFailed) {
+                await viewModel.load()
             }
-            .padding(.vertical, 8)
+            // The sheet's own margins already hold it.
+            .padding(.horizontal, -20)
 
         case .empty:
-            ChartsCard(title: L10n.Charts.byCategory) { NothingInRange() }
-            ChartsCard(title: L10n.Charts.biggestExpenses) { NothingInRange() }
+            EmptyStateView(
+                symbol: "chart.pie",
+                title: L10n.Charts.nothingInRange,
+                detail: L10n.Charts.nothingInRangeDetail
+            ) {}
 
         case .loaded:
             ChartsCard(title: L10n.Charts.byCategory) {
@@ -442,8 +438,7 @@ private struct ChartsExpenseDestination: View {
     let onMoneyWrite: () -> Void
 
     @State private var fetched: Expense?
-    @State private var errorMessage: String?
-    @State private var attempt = 0
+    @State private var failure: LoadFailure?
 
     var body: some View {
         if let expense = expenses.first(where: { $0.id == expenseId }) ?? fetched {
@@ -457,22 +452,14 @@ private struct ChartsExpenseDestination: View {
             // A delete refreshes the list before the pop lands; the row that just left it
             // stays on screen rather than being read again.
             .onAppear { fetched = expense }
-        } else if let errorMessage {
-            VStack(spacing: 12) {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
-                Button {
-                    self.errorMessage = nil
-                    attempt += 1
-                } label: {
-                    Text(L10n.Common.tryAgain)
-                }
-                .buttonStyle(.bordered)
+        } else if let failure {
+            ScrollView {
+                LoadFailureView(failure: failure, title: L10n.Expense.loadFailed, retry: fetch)
             }
-            .padding(20)
+            .background(Color("background"))
         } else {
             ProgressView { Text(L10n.Common.loading) }
-                .task(id: attempt) { await fetch() }
+                .task { await fetch() }
         }
     }
 
@@ -480,7 +467,7 @@ private struct ChartsExpenseDestination: View {
         do {
             fetched = try await ExpenseService.shared.getExpense(groupId: groupId, expenseId: expenseId)
         } catch {
-            if !error.isCancellation { errorMessage = error.displayMessage }
+            if !error.isCancellation { failure = LoadFailure(error) }
         }
     }
 }
@@ -503,15 +490,6 @@ private struct ChartsCard<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color("card"), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color("border")))
-    }
-}
-
-private struct NothingInRange: View {
-    var body: some View {
-        Text(L10n.Charts.nothingInRange)
-            .font(.subheadline)
-            .foregroundStyle(Color("muted-foreground"))
-            .frame(maxWidth: .infinity, minHeight: 80)
     }
 }
 

@@ -57,11 +57,7 @@ struct ExpenseDetailsStep: View {
                 }
 
                 if let errorMessage = viewModel.errorMessage {
-                    Text(errorMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(.red)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 4)
+                    ErrorNotice(message: errorMessage)
                 }
             }
             .padding(.horizontal, 20)

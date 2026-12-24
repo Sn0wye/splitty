@@ -107,19 +107,12 @@ struct BalancesView: View {
             }
             .frame(minHeight: 56)
 
-        case .error(let message):
-            VStack(alignment: .leading, spacing: 12) {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red)
-
-                Button {
-                    Task { await session.refreshBalances() }
-                } label: {
-                    Text(L10n.Common.tryAgain)
-                }
-                .buttonStyle(.bordered)
+        case .failed(let failure):
+            LoadFailureView(failure: failure, title: L10n.Balances.loadFailed) {
+                await session.refreshBalances()
             }
-            .padding(.vertical, 8)
+            // The sheet's own margins already hold it.
+            .padding(.horizontal, -20)
 
         case .balances(let rows):
             LazyVStack(spacing: 0) {

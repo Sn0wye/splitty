@@ -534,7 +534,7 @@ struct OfflineGroupSessionTests {
         #expect(session.savedAt == nil)
         await session.appear().value
         #expect(session.expenses.map(\.id) == [9])
-        #expect(session.errorMessage.isEmpty)
+        #expect(session.loadFailure == nil)
         #expect(session.savedAt != nil)
     }
 

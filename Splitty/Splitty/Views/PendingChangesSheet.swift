@@ -9,18 +9,18 @@ struct PendingChangesSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                ForEach(session.unsentWrites) { write in
+                    PendingChangeRow(
+                        write: write,
+                        currency: session.currency,
+                        isSending: session.outbox?.isSending(write) == true,
+                        actions: actions(for: write)
+                    )
+                }
+            }
+            .overlay(alignment: .top) {
                 if session.unsentWrites.isEmpty {
-                    Text(L10n.Sync.allSent)
-                        .foregroundStyle(Color("muted-foreground"))
-                } else {
-                    ForEach(session.unsentWrites) { write in
-                        PendingChangeRow(
-                            write: write,
-                            currency: session.currency,
-                            isSending: session.outbox?.isSending(write) == true,
-                            actions: actions(for: write)
-                        )
-                    }
+                    EmptyStateView(symbol: "checkmark", title: L10n.Sync.allSent, detail: L10n.Sync.allSentDetail) {}
                 }
             }
             .navigationTitle(Text(L10n.Sync.unsentTitle))

@@ -97,10 +97,7 @@ struct SettleUpSheet: View {
             Spacer(minLength: 0)
 
             if let errorMessage = viewModel.errorMessage {
-                Text(errorMessage)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
+                ErrorNotice(message: errorMessage)
                     .padding(.horizontal, 20)
                     .padding(.bottom, 12)
             }

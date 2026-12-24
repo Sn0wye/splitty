@@ -142,7 +142,7 @@ struct ChartsViewModelTests {
         let viewModel = makeViewModel(data)
 
         await viewModel.load()
-        #expect(viewModel.state == .failed(L10n.Errors.network))
+        #expect(viewModel.state == .failed(LoadFailure(APIError.networkError(URLError(.notConnectedToInternet)))))
 
         data.failure = nil
         await viewModel.load()

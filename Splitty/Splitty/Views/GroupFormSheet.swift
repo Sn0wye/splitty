@@ -59,8 +59,7 @@ struct GroupFormSheet: View {
                 
                 if let errorMessage = viewModel.errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .foregroundColor(.red)
+                        ErrorNotice(message: errorMessage)
                     }
                 }
             }

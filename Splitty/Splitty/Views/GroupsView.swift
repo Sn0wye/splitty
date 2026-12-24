@@ -34,12 +34,7 @@ struct GroupsView: View {
                     header
 
                     if let groupNotice = appState.groupNotice {
-                        Text(groupNotice)
-                            .font(.subheadline)
-                            .foregroundStyle(Color("foreground"))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(Color("muted"), in: RoundedRectangle(cornerRadius: 12))
+                        ErrorNotice(message: groupNotice)
                             .padding(.horizontal, 20)
                     }
 
@@ -49,18 +44,10 @@ struct GroupsView: View {
                     )
                     .padding(.horizontal, 20)
 
-                    if let errorMessage = viewModel.errorMessage, viewModel.groups.isEmpty {
-                        VStack(spacing: 16) {
-                            Text(errorMessage)
-                                .foregroundStyle(Color("muted-foreground"))
-                                .multilineTextAlignment(.center)
-                            Button(L10n.Common.tryAgain) {
-                                Task { await reloadGroups() }
-                            }
-                            .buttonStyle(.bordered)
+                    if let failure = viewModel.failure, viewModel.groups.isEmpty {
+                        LoadFailureView(failure: failure, title: L10n.Groups.loadFailed) {
+                            await reloadGroups()
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(28)
                     } else if !viewModel.isLoading && viewModel.groups.isEmpty {
                         GroupsEmptyState(
                             onCreate: { showingCreateSheet = true },

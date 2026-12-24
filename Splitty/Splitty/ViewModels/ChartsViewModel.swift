@@ -71,13 +71,13 @@ final class ChartsViewModel: ObservableObject {
         case loading
         case loaded
         case empty
-        case failed(String)
+        case failed(LoadFailure)
     }
 
     private enum Phase: Equatable {
         case loading
         case ready(GroupStats)
-        case failed(String)
+        case failed(LoadFailure)
     }
 
     let groupId: Int
@@ -124,7 +124,7 @@ final class ChartsViewModel: ObservableObject {
     var state: State {
         switch phase {
         case .loading: .loading
-        case .failed(let message): .failed(message)
+        case .failed(let failure): .failed(failure)
         case .ready(let stats): stats[lens].categories.isEmpty ? .empty : .loaded
         }
     }
@@ -265,7 +265,7 @@ final class ChartsViewModel: ObservableObject {
             dropEmptySelection()
         } catch {
             guard generation == loadGeneration, !error.isCancellation else { return }
-            phase = .failed(error.displayMessage)
+            phase = .failed(LoadFailure(error))
             isUpdating = false
         }
     }

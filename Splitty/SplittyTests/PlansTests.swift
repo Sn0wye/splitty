@@ -66,11 +66,11 @@ struct PlansTests {
         })
 
         await viewModel.load()
-        guard case .failed(let message) = viewModel.installments else {
+        guard case .failed(let failure) = viewModel.installments else {
             Issue.record("Expected a failure, got \(viewModel.installments)")
             return
         }
-        #expect(!message.isEmpty)
+        #expect(failure.isUnreachable)
 
         fails = false
         await viewModel.load()

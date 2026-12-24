@@ -79,7 +79,7 @@ struct GroupSessionTests {
         await refresh.value
 
         #expect(session.expenses.map(\.id) == [41])
-        #expect(session.errorMessage.isEmpty)
+        #expect(session.loadFailure == nil)
         #expect(session.hasLoadedExpenses)
     }
 

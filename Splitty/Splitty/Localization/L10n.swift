@@ -263,6 +263,7 @@ enum L10n {
 
     enum Groups {
         static var title: String { text("groups.title", default: "Groups") }
+        static var loadFailed: String { text("groups.load_failed", default: "Couldn't load your groups") }
         static var newGroup: String { text("groups.new", default: "New group") }
         static var joinWithCode: String { text("groups.join_with_code", default: "Join with code") }
         static var youAreOwed: String { text("groups.you_are_owed", default: "You are owed") }
@@ -281,6 +282,7 @@ enum L10n {
 
     enum Group {
         static var settings: String { text("group.settings", default: "Group settings") }
+        static var loadFailed: String { text("group.load_failed", default: "Couldn't load this group") }
         static var deleteQuestion: String { text("group.delete_question", default: "Delete?") }
         static var deleteUndone: String { text("group.delete_undone", default: "This cannot be undone.") }
         static var noExpenses: String {
@@ -393,6 +395,7 @@ enum L10n {
 
     enum Expense {
         static var title: String { text("expense.title", default: "Expense") }
+        static var loadFailed: String { text("expense.load_failed", default: "Couldn't load this expense") }
         static var newExpense: String { text("expense.new", default: "New expense") }
         static var editExpense: String { text("expense.edit", default: "Edit expense") }
         static var whatFor: String { text("expense.what_for", default: "What was it for?") }
@@ -495,6 +498,7 @@ enum L10n {
     enum Plans {
         static var title: String { text("plans.title", default: "Plans") }
         static var installments: String { text("plans.installments", default: "Installments") }
+        static var loadFailed: String { text("plans.load_failed", default: "Couldn't load the installments") }
         static func progress(_ added: Int, _ total: Int) -> String {
             format("plans.progress", default: "%1$lld of %2$lld", added, total)
         }
@@ -678,6 +682,7 @@ enum L10n {
 
     enum Balances {
         static var title: String { text("balances.title", default: "Balances") }
+        static var loadFailed: String { text("balances.load_failed", default: "Couldn't load the balances") }
         static var owedOverall: String { text("balances.owed_overall", default: "You are owed overall") }
         static var oweOverall: String { text("balances.owe_overall", default: "You owe overall") }
         static var yourBalance: String { text("balances.your_balance", default: "Your balance") }
@@ -725,7 +730,11 @@ enum L10n {
         static var byCategory: String { text("charts.by_category", default: "By category") }
         static var biggestExpenses: String { text("charts.biggest_expenses", default: "Biggest expenses") }
         static var nothingInRange: String { text("charts.nothing_in_range", default: "Nothing in this range") }
+        static var nothingInRangeDetail: String {
+            text("charts.nothing_in_range_detail", default: "Spending from this period shows up here.")
+        }
         static var loading: String { text("charts.loading", default: "Loading charts…") }
+        static var loadFailed: String { text("charts.load_failed", default: "Couldn't load the charts") }
         static var showAllCategories: String {
             text("charts.show_all_categories", default: "Show all categories")
         }
@@ -750,6 +759,7 @@ enum L10n {
 
     enum Invite {
         static var creating: String { text("invite.creating", default: "Creating invite…") }
+        static var createFailed: String { text("invite.create_failed", default: "Couldn't create the invite") }
         static var title: String { text("invite.title", default: "Invite people") }
         static var code: String { text("invite.code", default: "Invite code") }
         static func codeA11y(_ code: String) -> String {
@@ -846,7 +856,10 @@ enum L10n {
             text("sync.still_sending", default: "This is still being sent. Try again in a moment.")
         }
         static var unsentTitle: String { text("sync.unsent_title", default: "Unsent changes") }
-        static var allSent: String { text("sync.all_sent", default: "Everything has been sent.") }
+        static var allSent: String { text("sync.all_sent", default: "Everything has been sent") }
+        static var allSentDetail: String {
+            text("sync.all_sent_detail", default: "Nothing on this iPhone is waiting to be sent.")
+        }
         static var rowWaiting: String { text("sync.row_waiting", default: "Waiting to send") }
         static var rowNeedsAttention: String { text("sync.row_needs_attention", default: "Needs your attention") }
         static var sending: String { text("sync.sending", default: "Sending…") }
@@ -915,6 +928,13 @@ enum L10n {
                 "errors.network",
                 default: "Couldn't reach Splitty. Check your connection and try again."
             )
+        }
+        /// `network` in two parts, for a screen that has room for a title.
+        static var unreachableTitle: String {
+            text("errors.unreachable_title", default: "Couldn't reach Splitty")
+        }
+        static var unreachableDetail: String {
+            text("errors.unreachable_detail", default: "Check your connection and try again.")
         }
         static var generic: String {
             text("errors.generic", default: "Something went wrong. Try again.")

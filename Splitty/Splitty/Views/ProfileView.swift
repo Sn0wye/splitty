@@ -70,7 +70,15 @@ struct ProfileView: View {
                 }
                 .disabled(!viewModel.canChangeAvatar)
 
-                if let status = uploadStatus {
+                if case .failed(_, let message) = viewModel.uploadState {
+                    Label {
+                        Text(message)
+                    } icon: {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundStyle(Color("negative"))
+                    }
+                    .font(.subheadline.weight(.medium))
+                } else if let status = uploadStatus {
                     Text(status)
                         .font(.footnote)
                         .foregroundStyle(Color("muted-foreground"))
@@ -166,12 +174,11 @@ struct ProfileView: View {
 
     private var uploadStatus: String? {
         switch viewModel.uploadState {
-        case .idle: nil
+        case .idle, .failed: nil
         case .inProgress(.preparing): L10n.Profile.preparing
         case .inProgress(.uploading): L10n.Profile.uploading
         case .inProgress(.confirming): L10n.Profile.confirming
         case .done: L10n.Profile.updated
-        case .failed(_, let message): message
         }
     }
 
