@@ -16,10 +16,17 @@ scheme, which excludes `SplittyUITests` from both building and testing.
 `scripts/test-focused.sh` runs a selection through that scheme and checks the
 result bundle for executed and skipped counts.
 
-NuGet packages are cached and the job builds once. There is no coverage
-collection, scheduled execution, or automatic test retry.
+The job builds once, then runs the suite in three parallel processes, each with
+its own PostgreSQL container. The workflow lists the classes of the first two;
+the third runs every class not listed, so a new test class needs no CI change.
+Move classes between the lists only to balance the time.
 
-API results are retained as TRX artifacts for seven days. The test step times
+NuGet packages are cached. The same workflow runs on pushes to `main` only to
+save that cache, because a PR cannot read a cache saved by another PR. It does
+not run the tests there. There is no coverage collection, scheduled execution,
+or automatic test retry.
+
+API results are retained as TRX and log artifacts for seven days. The test step times
 out before its job does, so a hung run still counts as a failure and uploads
 its results.
 

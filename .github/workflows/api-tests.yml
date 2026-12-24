@@ -2,7 +2,7 @@ name: API tests
 
 on:
   pull_request:
-    paths:
+    paths: &api-paths
       - 'Splitty-API/**'
       - '.github/workflows/api-tests.yml'
       - 'global.json'
@@ -11,27 +11,42 @@ on:
       - 'Directory.Build.*'
       - 'Directory.Packages.props'
       - '!**/*.md'
+  # Only seeds the NuGet cache. A cache saved by one PR is invisible to the
+  # others; they all can read the ones saved on main.
+  push:
+    branches:
+      - main
+    paths: *api-paths
 
 permissions:
   contents: read
 
 concurrency:
-  group: api-tests-${{ github.event.pull_request.number }}
+  group: api-tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   api:
-    name: API tests
+    name: ${{ github.event_name == 'push' && 'Seed NuGet cache' || 'API tests' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: false
+      # Ryuk removes leftover containers; here the runner itself is thrown away.
+      TESTCONTAINERS_RYUK_DISABLED: true
       NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      # Downloads while the build runs. If the tests move to another tag, they
+      # pull it themselves and this only stops helping.
+      - name: Pull the test database image in the background
+        if: github.event_name == 'pull_request'
+        run: docker pull --quiet postgres:16-alpine > /dev/null 2>&1 &
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -40,27 +55,68 @@ jobs:
       # There are no NuGet lockfiles yet. Cache packages, then always restore
       # project assets instead of caching bin/obj or skipping restore on a hit.
       - uses: actions/cache@v6
+        id: nuget
         with:
           path: ${{ env.NUGET_PACKAGES }}
           key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Splitty-API/**/*.csproj', '**/Directory.Build.*', '**/Directory.Packages.props', '**/[Nn]u[Gg]et.[Cc]onfig', '**/global.json') }}
           restore-keys: |
             nuget-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Restore test project
+      - name: Restore packages for the cache
+        if: github.event_name == 'push' && steps.nuget.outputs.cache-hit != 'true'
         run: dotnet restore Splitty-API/Splitty.API.Tests/Splitty.API.Tests.csproj
 
+      - name: Build test project
+        if: github.event_name == 'pull_request'
+        run: dotnet build Splitty-API/Splitty.API.Tests/Splitty.API.Tests.csproj --configuration Release
+
+      # The suite is one xUnit collection, so it runs serially inside a process.
+      # Each process here has its own database container. The last one runs every
+      # class the lists do not name, so a new or renamed class always runs; the
+      # lists only balance the time.
       - name: Run API tests
+        if: github.event_name == 'pull_request'
         # Below the job timeout so a hang fails this step and results still upload.
         timeout-minutes: 8
-        run: >-
-          dotnet test Splitty-API/Splitty.API.Tests/Splitty.API.Tests.csproj
-          --configuration Release
-          --no-restore
-          --logger "trx;LogFileName=api.trx"
-          --results-directory "${RUNNER_TEMP}/api-results"
+        run: |
+          first='SeedTests MoneyMutationRecomputationTests TransactionDrainTests OfflineWriteTests'
+          second='RecurringExpenseTests InstallmentTests SimplifiedDebtTests GroupStatsTests SettlementEditTests SplitModeTests AccountClosureTests'
+
+          # filter <operator> <separator> <class>...
+          filter() {
+            local operator=$1 separator=$2 expression=''
+            shift 2
+            for class in "$@"; do
+              expression+="${expression:+$separator}FullyQualifiedName${operator}.${class}."
+            done
+            echo "$expression"
+          }
+
+          run() {
+            dotnet test Splitty-API/Splitty.API.Tests/bin/Release/net10.0/Splitty.API.Tests.dll \
+              --filter "$2" \
+              --logger "trx;LogFileName=api-$1.trx" \
+              --results-directory "$RUNNER_TEMP/api-results" \
+              -- RunConfiguration.TreatNoTestsAsError=true > "$RUNNER_TEMP/api-results/api-$1.log" 2>&1
+          }
+
+          mkdir -p "$RUNNER_TEMP/api-results"
+          run first "$(filter '~' '|' $first)" & pids[0]=$!
+          run second "$(filter '~' '|' $second)" & pids[1]=$!
+          run rest "$(filter '!~' '&' $first $second)" & pids[2]=$!
+
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          for part in first second rest; do
+            echo "::group::$part"
+            cat "$RUNNER_TEMP/api-results/api-$part.log"
+            echo '::endgroup::'
+          done
+          grep -hE '^(Passed|Failed)!' "$RUNNER_TEMP"/api-results/api-*.log || true
+          exit "$status"
 
       - name: Upload API results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         uses: actions/upload-artifact@v7
         with:
           name: api-test-results
