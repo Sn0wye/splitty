@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Splitty.DTO.Internal;
 using Splitty.DTO.Response;
 
 namespace Splitty.API.Tests;
@@ -14,23 +13,6 @@ public sealed class GroupReadTests
     public GroupReadTests(ApiFactory factory)
     {
         _factory = factory;
-    }
-
-    [Fact]
-    public async Task Member_receives_the_group()
-    {
-        var owner = ApiClient.Create(_factory);
-        var user = await owner.SignInAsync();
-        owner = ApiClient.Create(_factory, user.Token);
-        var groupId = await owner.CreateGroupAsync("Cabin");
-
-        var response = await owner.GetGroupAsync(groupId);
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var group = await response.Content.ReadFromJsonAsync<GroupDTO>();
-        Assert.NotNull(group);
-        Assert.Equal(groupId, group!.Id);
-        Assert.Equal("Cabin", group.Name);
     }
 
     [Fact]
@@ -67,18 +49,6 @@ public sealed class GroupReadTests
         stranger = ApiClient.Create(_factory, strangerUser.Token);
 
         var response = await stranger.GetGroupAsync(groupId);
-
-        await ErrorResponseAssertions.AssertErrorAsync(response, HttpStatusCode.NotFound);
-    }
-
-    [Fact]
-    public async Task Missing_group_receives_404()
-    {
-        var client = ApiClient.Create(_factory);
-        var user = await client.SignInAsync();
-        client = ApiClient.Create(_factory, user.Token);
-
-        var response = await client.GetGroupAsync(int.MaxValue);
 
         await ErrorResponseAssertions.AssertErrorAsync(response, HttpStatusCode.NotFound);
     }

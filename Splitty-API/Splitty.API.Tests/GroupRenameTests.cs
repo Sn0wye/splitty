@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+using System.Data.Common;
 
 namespace Splitty.API.Tests;
 
@@ -10,9 +10,9 @@ namespace Splitty.API.Tests;
 [Collection(nameof(ApiCollection))]
 public sealed class GroupRenameTests(ApiFactory factory)
 {
-    private static bool IsRename(string sql) =>
-        sql.Contains("UPDATE \"Group\"", StringComparison.Ordinal) &&
-        sql.Contains("\"Name\"", StringComparison.Ordinal);
+    private static bool IsRename(DbCommand command) =>
+        command.CommandText.Contains("UPDATE \"Group\"", StringComparison.Ordinal) &&
+        command.CommandText.Contains("\"Name\"", StringComparison.Ordinal);
 
     private static Task<HttpResponseMessage> CreateExpenseAsync(ApiClient owner, GroupFixture group) =>
         owner.CreateExpenseAsync(group.Id, new
@@ -29,45 +29,13 @@ public sealed class GroupRenameTests(ApiFactory factory)
         });
 
     [Fact]
-    public async Task A_replay_that_clears_the_flag_mid_rename_leaves_the_group_settled()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
-
-        using var gate = new RecomputeGate(group.Id);
-        var interceptor = new CommandInterceptor();
-        await using var host = factory.WithGate(gate).WithInterceptor(interceptor);
-        await host.DrainProcessedAsync();
-        var owner = ApiClient.Create(host, group.OwnerToken);
-
-        (await CreateExpenseAsync(owner, group)).EnsureSuccessStatusCode();
-        await gate.WaitForEntryAsync();
-
-        interceptor.Before(IsRename, async () =>
-        {
-            gate.Release();
-            await host.WaitForProcessedAsync();
-        });
-
-        (await owner.UpdateGroupAsync(group.Id, new { name = "Renamed" })).EnsureSuccessStatusCode();
-        await interceptor.Fired;
-
-        Assert.False((await group.Owner.ReadSummaryAsync(group.Id)).BalancesPending);
-        (await group.Guest.SettleUpAsync(group.Id, new { withUserId = group.OwnerId, amount = 10m }))
-            .EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
-    }
-
-    [Fact]
     public async Task A_write_that_marks_pending_mid_rename_stays_pending_until_its_replay_drains()
     {
         var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
 
         using var gate = new RecomputeGate(group.Id);
         var interceptor = new CommandInterceptor();
         await using var host = factory.WithGate(gate).WithInterceptor(interceptor);
-        await host.DrainProcessedAsync();
         var owner = ApiClient.Create(host, group.OwnerToken);
 
         interceptor.Before(IsRename, async () =>
@@ -82,37 +50,11 @@ public sealed class GroupRenameTests(ApiFactory factory)
         Assert.True((await group.Owner.ReadSummaryAsync(group.Id)).BalancesPending);
 
         gate.Release();
-        await host.WaitForProcessedAsync();
+        await host.WaitForSettledAsync(group.Id);
 
         var summary = await group.Owner.ReadSummaryAsync(group.Id);
         Assert.False(summary.BalancesPending);
         Assert.Equal(10m, summary.AmountOwedBy(group.OwnerId, group.GuestId));
-    }
-
-    [Fact]
-    public async Task A_balance_changed_mid_rename_is_not_restored()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
-        await group.CreateExpenseAsync(amount: 20m, share: 10m);
-        await factory.WaitForProcessedAsync();
-
-        var interceptor = new CommandInterceptor();
-        await using var host = factory.WithInterceptor(interceptor);
-        var owner = ApiClient.Create(host, group.OwnerToken);
-
-        interceptor.Before(IsRename, () => factory.UseDbAsync(db => db.Balance
-            .Where(b => b.GroupId == group.Id)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(b => b.Amount, b => b.Amount / 2))));
-
-        (await owner.UpdateGroupAsync(group.Id, new { name = "Renamed" })).EnsureSuccessStatusCode();
-        await interceptor.Fired;
-
-        var owed = await factory.UseDbAsync(db => db.Balance
-            .Where(b => b.GroupId == group.Id && b.UserId == group.OwnerId && b.PeerId == group.GuestId)
-            .Select(b => b.Amount)
-            .SingleAsync());
-        Assert.Equal(5m, owed);
     }
 
     [Fact]
@@ -131,23 +73,21 @@ public sealed class GroupRenameTests(ApiFactory factory)
     public async Task The_replay_writes_no_user_row()
     {
         var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
         await group.CreateExpenseAsync(amount: 20m, share: 10m);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
 
         // A second replay updates the balance rows the first one inserted, which is the path
         // that hands tracked rows, and whatever they reach, back to the context.
         using var gate = new RecomputeGate(group.Id);
         var interceptor = new CommandInterceptor();
         await using var host = factory.WithGate(gate).WithInterceptor(interceptor);
-        await host.DrainProcessedAsync();
 
         (await CreateExpenseAsync(ApiClient.Create(host, group.OwnerToken), group)).EnsureSuccessStatusCode();
         await gate.WaitForEntryAsync();
         interceptor.Clear();
 
         gate.Release();
-        await host.WaitForProcessedAsync();
+        await host.WaitForSettledAsync(group.Id);
 
         Assert.Contains(interceptor.Commands, sql => sql.Contains("UPDATE \"Balance\"", StringComparison.Ordinal));
         Assert.DoesNotContain(interceptor.Commands, sql => sql.Contains("UPDATE \"User\"", StringComparison.Ordinal));

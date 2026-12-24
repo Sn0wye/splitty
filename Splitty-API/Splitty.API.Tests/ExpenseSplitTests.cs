@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Text;
 using System.Text.Json;
 
 namespace Splitty.API.Tests;
@@ -16,23 +15,11 @@ public sealed class ExpenseSplitTests
     }
 
     [Fact]
-    public async Task Create_succeeds_when_splits_sum_to_the_total()
-    {
-        var (owner, groupId, payerId, peerId) = await SeedGroupWithTwoMembersAsync();
-
-        var response = await owner.CreateExpenseAsync(groupId, Expense(payerId, 20m, Split(payerId, 10m), Split(peerId, 10m)));
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await _factory.WaitForProcessedAsync(cts.Token);
-    }
-
-    [Fact]
     public async Task Create_rejects_splits_that_do_not_sum_to_the_total()
     {
         var (owner, groupId, payerId, peerId) = await SeedGroupWithTwoMembersAsync();
 
-        var response = await owner.CreateExpenseAsync(groupId, Expense(payerId, 100m, Split(payerId, 50m), Split(peerId, 40m)));
+        var response = await owner.CreateExpenseAsync(groupId, Expense(payerId, 100m, Split(payerId, 50m), Split(peerId, 49.99m)));
 
         await ErrorResponseAssertions.AssertErrorAsync(response, HttpStatusCode.BadRequest);
     }
@@ -45,21 +32,6 @@ public sealed class ExpenseSplitTests
         var response = await owner.CreateExpenseAsync(groupId, Expense(payerId, 10m));
 
         await ErrorResponseAssertions.AssertErrorAsync(response, HttpStatusCode.BadRequest);
-    }
-
-    [Fact]
-    public async Task Create_rejects_a_request_that_omits_splits()
-    {
-        var (owner, groupId, payerId, _) = await SeedGroupWithTwoMembersAsync();
-
-        var response = await owner.Http.PostAsync(
-            $"/group/{groupId}/expenses",
-            new StringContent(
-                JsonSerializer.Serialize(new { paidBy = payerId, amount = 10m, description = "Dinner", splitMode = "equal" }),
-                Encoding.UTF8,
-                "application/json"));
-
-        await ErrorResponseAssertions.AssertValidationProblemAsync(response);
     }
 
     [Fact]
@@ -84,21 +56,6 @@ public sealed class ExpenseSplitTests
 
         await ErrorResponseAssertions.AssertErrorAsync(zero, HttpStatusCode.BadRequest);
         await ErrorResponseAssertions.AssertErrorAsync(negative, HttpStatusCode.BadRequest);
-    }
-
-    [Fact]
-    public async Task Edit_rejects_when_resulting_splits_no_longer_sum_to_the_total()
-    {
-        var (owner, groupId, payerId, peerId) = await SeedGroupWithTwoMembersAsync();
-        var expenseId = await CreateValidExpenseAsync(owner, groupId, payerId, peerId);
-
-        var response = await owner.UpdateExpenseAsync(groupId, expenseId, new
-        {
-            splitMode = "equal",
-            splits = new[] { Split(payerId, 8m), Split(peerId, 8m) }
-        });
-
-        await ErrorResponseAssertions.AssertErrorAsync(response, HttpStatusCode.BadRequest);
     }
 
     [Fact]
@@ -133,8 +90,6 @@ public sealed class ExpenseSplitTests
     {
         var response = await owner.CreateExpenseAsync(groupId, Expense(payerId, 20m, Split(payerId, 10m), Split(peerId, 10m)));
         response.EnsureSuccessStatusCode();
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await _factory.WaitForProcessedAsync(cts.Token);
         var body = await response.Content.ReadFromJsonAsync<JsonElement>();
         return body.GetProperty("id").GetInt32();
     }

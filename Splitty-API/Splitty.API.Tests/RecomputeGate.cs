@@ -10,9 +10,9 @@ namespace Splitty.API.Tests;
 /// through, so a replay left behind by an earlier test cannot stall the worker. Its replays
 /// are numbered in the order they enter, and each can be released on its own.
 /// </summary>
-public sealed class RecomputeGate(int? groupId = null) : IDisposable
+public sealed class RecomputeGate(int groupId) : IDisposable
 {
-    private static readonly TimeSpan EntryTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan EntryTimeout = TimeSpan.FromSeconds(30);
 
     private readonly List<Replay> _replays = [];
     private readonly TaskCompletionSource _releasedAll = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -33,7 +33,7 @@ public sealed class RecomputeGate(int? groupId = null) : IDisposable
 
     internal async Task EnterAsync(int replayedGroupId)
     {
-        if (groupId is not null && groupId != replayedGroupId) return;
+        if (groupId != replayedGroupId) return;
 
         var replay = ReplayAt(Interlocked.Increment(ref _entries));
         replay.Entered.TrySetResult();

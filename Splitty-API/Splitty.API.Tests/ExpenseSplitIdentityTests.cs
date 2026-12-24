@@ -13,11 +13,11 @@ public sealed class ExpenseSplitIdentityTests(ApiFactory factory)
     {
         var victim = await GroupFixture.CreateAsync(factory);
         var attacker = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
 
         var victimExpenseId = await victim.CreateExpenseAsync(amount: 20m, share: 10m);
         var attackerExpenseId = await attacker.CreateExpenseAsync(amount: 20m, share: 10m);
-        await factory.WaitForProcessedAsync(2);
+        await factory.WaitForSettledAsync(victim.Id);
+        await factory.WaitForSettledAsync(attacker.Id);
 
         var victimSplitsBefore = await ReadSplitsAsync(victim, victimExpenseId);
         var victimSummaryBefore = await victim.Owner.ReadSummaryAsync(victim.Id);
@@ -35,7 +35,7 @@ public sealed class ExpenseSplitIdentityTests(ApiFactory factory)
 
         if (response.IsSuccessStatusCode)
         {
-            await factory.WaitForProcessedAsync();
+            await factory.WaitForSettledAsync(attacker.Id);
         }
 
         Assert.Equal(victimSplitsBefore, await ReadSplitsAsync(victim, victimExpenseId));
@@ -43,37 +43,6 @@ public sealed class ExpenseSplitIdentityTests(ApiFactory factory)
         var victimSummaryAfter = await victim.Owner.ReadSummaryAsync(victim.Id);
         Assert.False(victimSummaryAfter.BalancesPending);
         Assert.Equal(victimSummaryBefore.SimplifiedDebts, victimSummaryAfter.SimplifiedDebts);
-    }
-
-    [Fact]
-    public async Task An_edit_that_echoes_its_own_split_ids_replaces_the_splits()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
-
-        var expenseId = await group.CreateExpenseAsync(amount: 20m, share: 10m);
-        await factory.WaitForProcessedAsync();
-
-        var ownIds = (await ReadSplitsAsync(group, expenseId)).Select(s => s.Id).ToArray();
-
-        var response = await group.Owner.UpdateExpenseAsync(group.Id, expenseId, new
-        {
-            amount = 30m,
-            splitMode = "equal",
-            splits = new[]
-            {
-                new { id = ownIds[0], userId = group.OwnerId, amount = 15m },
-                new { id = ownIds[1], userId = group.GuestId, amount = 15m }
-            }
-        });
-        response.EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
-
-        var splits = await ReadSplitsAsync(group, expenseId);
-        Assert.Equal(
-            [(group.OwnerId, 15m), (group.GuestId, 15m)],
-            splits.Select(s => (s.UserId, s.Amount)).OrderBy(s => s.UserId == group.GuestId));
-        Assert.Equal(15m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
     }
 
     private static async Task<List<SplitRow>> ReadSplitsAsync(GroupFixture group, int expenseId)

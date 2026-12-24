@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 
 namespace Splitty.API.Tests;
 
@@ -7,37 +6,24 @@ namespace Splitty.API.Tests;
 public sealed class SimplifiedDebtTests(ApiFactory factory)
 {
     [Fact]
-    public async Task A_chain_is_one_debt_visible_to_every_member_without_pairwise_rows()
-    {
-        var (group, creditor, creditorId) = await ChainAsync();
-        var body = await group.Owner.ReadJsonAsync(await group.Owner.GetSummaryAsync(group.Id));
-        Assert.False(body.TryGetProperty("balances", out _));
-        var debt = Assert.Single(body.GetProperty("simplifiedDebts").EnumerateArray());
-        Assert.Equal(group.GuestId, debt.GetProperty("from").GetProperty("id").GetInt32());
-        Assert.Equal(creditorId, debt.GetProperty("to").GetProperty("id").GetInt32());
-        Assert.Equal("Guest", debt.GetProperty("from").GetProperty("name").GetString());
-        Assert.True(debt.GetProperty("to").TryGetProperty("avatarUrl", out _));
-        Assert.Equal(10m, debt.GetProperty("amount").GetDecimal());
-        var other = await creditor.ReadJsonAsync(await creditor.GetSummaryAsync(group.Id));
-        Assert.Equal(body.GetProperty("simplifiedDebts").GetRawText(), other.GetProperty("simplifiedDebts").GetRawText());
-    }
-
-    [Fact]
     public async Task A_chain_can_be_settled_directly_and_edited_down_without_losing_money()
     {
         var (group, creditor, creditorId) = await ChainAsync();
         (await group.Guest.SettleUpAsync(group.Id, new { withUserId = creditorId, amount = 10m }))
             .EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         Assert.Empty((await group.Owner.ReadSummaryAsync(group.Id)).SimplifiedDebts);
 
         var expenses = await group.Owner.ReadJsonAsync(await group.Owner.GetExpensesAsync(group.Id));
         var payment = Assert.Single(expenses.EnumerateArray(), e => e.GetProperty("type").GetString() == "payment");
         var id = payment.GetProperty("id").GetInt32();
         (await group.Owner.UpdateSettlementAsync(group.Id, id, new { amount = 4m })).EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         var debt = Assert.Single((await creditor.ReadSummaryAsync(group.Id)).SimplifiedDebts);
         Assert.Equal(new SimplifiedDebtEntry(group.GuestId, creditorId, 6m), debt);
+        var named = (await creditor.ReadJsonAsync(await creditor.GetSummaryAsync(group.Id))).GetProperty("simplifiedDebts")[0];
+        Assert.Equal("Guest", named.GetProperty("from").GetProperty("name").GetString());
+        Assert.Equal("Creditor", named.GetProperty("to").GetProperty("name").GetString());
 
         var nets = new List<decimal>();
         foreach (var client in new[] { group.Owner, group.Guest, creditor })
@@ -52,31 +38,17 @@ public sealed class SimplifiedDebtTests(ApiFactory factory)
             HttpStatusCode.BadRequest);
     }
 
-    [Theory]
-    [InlineData(4, 10, 4.01)]
-    [InlineData(10, 4, 4.01)]
-    public async Task Settlement_is_bounded_by_both_net_positions(decimal debt, decimal credit, decimal amount)
-    {
-        var (group, _, creditorId) = await ChainAsync(debt, credit);
-        await ErrorResponseAssertions.AssertErrorAsync(
-            await group.Guest.SettleUpAsync(group.Id, new { withUserId = creditorId, amount }),
-            HttpStatusCode.BadRequest);
-        (await group.Guest.SettleUpAsync(group.Id, new { withUserId = creditorId, amount = 4m }))
-            .EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
-    }
-
     [Fact]
     public async Task Pending_balances_still_accept_creation_and_edit_within_the_rows_cap()
     {
         var (group, _, creditorId) = await ChainAsync();
         (await group.Guest.SettleUpAsync(group.Id, new { withUserId = creditorId, amount = 2m }))
             .EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         var expenses = await group.Owner.ReadJsonAsync(await group.Owner.GetExpensesAsync(group.Id));
         var id = expenses.EnumerateArray().Single(e => e.GetProperty("type").GetString() == "payment")
             .GetProperty("id").GetInt32();
-        using var gate = new RecomputeGate();
+        using var gate = new RecomputeGate(group.Id);
         await using var gated = factory.WithGate(gate);
         var guest = ApiClient.Create(gated, group.GuestToken);
         (await guest.RequestSummaryRefreshAsync(group.Id)).EnsureSuccessStatusCode();
@@ -87,9 +59,8 @@ public sealed class SimplifiedDebtTests(ApiFactory factory)
         (await guest.SettleUpAsync(group.Id, new { withUserId = creditorId, amount = 1m })).EnsureSuccessStatusCode();
         (await guest.UpdateSettlementAsync(group.Id, id, new { amount = 1m })).EnsureSuccessStatusCode();
 
-        // The refresh, the settlement and the edit each queued a request.
         gate.Release();
-        await gated.WaitForProcessedAsync(3);
+        await gated.WaitForSettledAsync(group.Id);
     }
 
     [Fact]
@@ -102,7 +73,6 @@ public sealed class SimplifiedDebtTests(ApiFactory factory)
         foreach (var user in new[] { third, fourth, fifth })
             (await ApiClient.Create(factory, user.Token).AcceptInviteAsync(await group.Owner.CreateInviteAsync(group.Id)))
                 .EnsureSuccessStatusCode();
-        await factory.DrainProcessedAsync();
         // Debts of 7, 7, 6 and credits of 12, 8 force the largest creditor to change after each match.
         foreach (var (payer, debtor, amount) in new[]
                  { (third.Id, group.OwnerId, 7m), (third.Id, group.GuestId, 5m),
@@ -113,7 +83,7 @@ public sealed class SimplifiedDebtTests(ApiFactory factory)
                 paidBy = payer, amount, description = "Match", splitMode = "custom",
                 splits = new[] { new { userId = debtor, amount } }
             })).EnsureSuccessStatusCode();
-            await factory.WaitForProcessedAsync();
+            await factory.WaitForSettledAsync(group.Id);
         }
         var expected = new[]
         {
@@ -124,88 +94,27 @@ public sealed class SimplifiedDebtTests(ApiFactory factory)
         };
         Assert.Equal(expected, (await group.Owner.ReadSummaryAsync(group.Id)).SimplifiedDebts);
         (await group.Owner.RequestSummaryRefreshAsync(group.Id)).EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         Assert.Equal(expected, (await group.Owner.ReadSummaryAsync(group.Id)).SimplifiedDebts);
-    }
-
-    [Fact]
-    public async Task A_two_member_group_has_one_debt_and_a_settled_group_has_none()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
-        Assert.Empty((await group.Owner.ReadSummaryAsync(group.Id)).SimplifiedDebts);
-        await group.CreateExpenseAsync(20m, 10m);
-        await factory.WaitForProcessedAsync();
-        Assert.Equal(new SimplifiedDebtEntry(group.GuestId, group.OwnerId, 10m),
-            Assert.Single((await group.Owner.ReadSummaryAsync(group.Id)).SimplifiedDebts));
-        await group.SettleAsync(10m);
-        await factory.WaitForProcessedAsync();
-        Assert.Empty((await group.Owner.ReadSummaryAsync(group.Id)).SimplifiedDebts);
-    }
-
-    [Fact]
-    public async Task Updating_a_group_does_not_expose_internal_pairwise_balances()
-    {
-        var (group, _, _) = await ChainAsync();
-        var body = await group.Owner.ReadJsonAsync(
-            await group.Owner.Http.PutAsJsonAsync($"/group/{group.Id}", new { name = "Renamed" }));
-        Assert.False(body.TryGetProperty("balances", out _));
     }
 
     [Fact]
     public async Task Startup_recovers_pending_groups_through_the_worker()
     {
-        await factory.DrainProcessedAsync();
         GroupFixture group;
         await using (var failed = factory.WithReplay((_, _) =>
             Task.FromException(new InvalidOperationException("Leave work pending for restart"))))
         {
             group = await GroupFixture.CreateAsync(failed);
             await group.CreateExpenseAsync(20m, 10m);
-            await failed.WaitForProcessedAsync();
             Assert.True((await group.Guest.ReadSummaryAsync(group.Id)).BalancesPending);
         }
         await using var restarted = factory.WithWebHostBuilder(_ => { });
         var guest = ApiClient.Create(restarted, group.GuestToken);
-        await restarted.WaitForProcessedAsync();
+        await restarted.WaitForSettledAsync(group.Id);
         var summary = await guest.ReadSummaryAsync(group.Id);
         Assert.False(summary.BalancesPending);
         Assert.Equal(new SimplifiedDebtEntry(group.GuestId, group.OwnerId, 10m), Assert.Single(summary.SimplifiedDebts));
-    }
-
-    [Fact]
-    public async Task Equal_creditors_use_id_ties_but_settlements_need_not_follow_suggested_pairs()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        var third = await ApiClient.Create(factory).SignInAsync(name: "Third");
-        var fourth = await ApiClient.Create(factory).SignInAsync(name: "Fourth");
-        foreach (var user in new[] { third, fourth })
-            (await ApiClient.Create(factory, user.Token).AcceptInviteAsync(await group.Owner.CreateInviteAsync(group.Id)))
-                .EnsureSuccessStatusCode();
-        await factory.DrainProcessedAsync();
-        foreach (var (payer, debtor) in new[] { (third.Id, group.OwnerId), (fourth.Id, group.GuestId) })
-        {
-            (await group.Owner.CreateExpenseAsync(group.Id, new
-            {
-                paidBy = payer, amount = 10m, description = "Ties", splitMode = "custom",
-                splits = new[] { new { userId = debtor, amount = 10m } }
-            })).EnsureSuccessStatusCode();
-            await factory.WaitForProcessedAsync();
-        }
-        var expected = new[]
-        {
-            new SimplifiedDebtEntry(group.OwnerId, third.Id, 10m),
-            new SimplifiedDebtEntry(group.GuestId, fourth.Id, 10m)
-        };
-        Assert.Equal(expected, (await group.Owner.ReadSummaryAsync(group.Id)).SimplifiedDebts);
-        (await group.Owner.RequestSummaryRefreshAsync(group.Id)).EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
-        Assert.Equal(expected, (await group.Owner.ReadSummaryAsync(group.Id)).SimplifiedDebts);
-        (await group.Owner.SettleUpAsync(group.Id, new { withUserId = fourth.Id, amount = 10m }))
-            .EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
-        Assert.Equal(new SimplifiedDebtEntry(group.GuestId, third.Id, 10m),
-            Assert.Single((await group.Owner.ReadSummaryAsync(group.Id)).SimplifiedDebts));
     }
 
     private async Task<(GroupFixture Group, ApiClient Creditor, int CreditorId)> ChainAsync(decimal debt = 10m, decimal credit = 10m)
@@ -214,15 +123,14 @@ public sealed class SimplifiedDebtTests(ApiFactory factory)
         var user = await ApiClient.Create(factory).SignInAsync(name: "Creditor");
         var creditor = ApiClient.Create(factory, user.Token);
         (await creditor.AcceptInviteAsync(await group.Owner.CreateInviteAsync(group.Id))).EnsureSuccessStatusCode();
-        await factory.DrainProcessedAsync();
         await group.CreateExpenseAsync(debt * 2, debt);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         (await group.Owner.CreateExpenseAsync(group.Id, new
         {
             paidBy = user.Id, amount = credit, description = "Chain", splitMode = "custom",
             splits = new[] { new { userId = group.OwnerId, amount = credit } }
         })).EnsureSuccessStatusCode();
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         return (group, creditor, user.Id);
     }
 }

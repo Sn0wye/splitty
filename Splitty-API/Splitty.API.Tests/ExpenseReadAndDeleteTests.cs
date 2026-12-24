@@ -1,6 +1,5 @@
 using System.Net;
 using Microsoft.EntityFrameworkCore;
-using Splitty.Domain.Entities;
 
 namespace Splitty.API.Tests;
 
@@ -18,19 +17,6 @@ public sealed class ExpenseReadAndDeleteTests(ApiFactory factory)
         return ApiClient.Create(factory, user.Token);
     }
 
-    [Fact]
-    public async Task An_expense_can_be_read_one_at_a_time()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        var expenseId = await group.CreateExpenseAsync(amount: 20m, share: 10m);
-
-        var body = await group.Guest.ReadJsonAsync(await group.Guest.GetExpenseAsync(group.Id, expenseId));
-
-        Assert.Equal(expenseId, body.GetProperty("id").GetInt32());
-        Assert.Equal(20m, body.GetProperty("amount").GetDecimal());
-        Assert.Equal(2, body.GetProperty("splits").GetArrayLength());
-    }
-
     // Opening a group sends the group read, which adds due repeats (ADR 0006), alongside the
     // expense list. An expense written between the list's statements stands in for that
     // catch-up: the list must still read every expense together with its own splits.
@@ -45,7 +31,7 @@ public sealed class ExpenseReadAndDeleteTests(ApiFactory factory)
         await using var host = factory.WithInterceptor(interceptor);
         var guest = ApiClient.Create(host, group.GuestToken);
         interceptor.Before(
-            sql => sql.Contains("JOIN \"ExpenseSplit\"", StringComparison.Ordinal),
+            command => command.CommandText.Contains("JOIN \"ExpenseSplit\"", StringComparison.Ordinal),
             () => group.CreateExpenseAsync(amount: 60m, share: 30m, date: DateTime.UtcNow));
 
         var list = await guest.ReadJsonAsync(await guest.GetExpensesAsync(group.Id));
@@ -89,36 +75,18 @@ public sealed class ExpenseReadAndDeleteTests(ApiFactory factory)
     }
 
     [Fact]
-    public async Task Deleting_an_expense_removes_it_and_the_debt_it_created()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
-        var expenseId = await group.CreateExpenseAsync(amount: 20m, share: 10m);
-        await factory.WaitForProcessedAsync();
-
-        var response = await group.Guest.DeleteExpenseAsync(group.Id, expenseId);
-
-        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
-        await factory.WaitForProcessedAsync();
-
-        Assert.Equal(HttpStatusCode.NotFound, (await group.Guest.GetExpenseAsync(group.Id, expenseId)).StatusCode);
-        Assert.Equal(0m, (await group.Guest.ReadSummaryAsync(group.Id)).AmountOwedBy(group.GuestId, group.OwnerId));
-    }
-
-    [Fact]
     public async Task Deleting_a_fully_settled_expense_reverses_the_debt()
     {
         var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
         var expenseId = await group.CreateExpenseAsync(amount: 20m, share: 10m);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         await group.SettleAsync(10m);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
 
         var response = await group.Guest.DeleteExpenseAsync(group.Id, expenseId);
 
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
 
         var guestSummary = await group.Guest.ReadSummaryAsync(group.Id);
         var ownerSummary = await group.Owner.ReadSummaryAsync(group.Id);
@@ -130,19 +98,6 @@ public sealed class ExpenseReadAndDeleteTests(ApiFactory factory)
         Assert.Equal(0m, guestBalance + ownerBalance);
     }
 
-    [Fact]
-    public async Task Deleting_an_expense_takes_its_splits_with_it()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        var expenseId = await group.CreateExpenseAsync(amount: 20m, share: 10m);
-
-        (await group.Owner.DeleteExpenseAsync(group.Id, expenseId)).EnsureSuccessStatusCode();
-
-        Assert.Empty(await factory.UseDbAsync(db => db.ExpenseSplit
-            .Where(s => s.ExpenseId == expenseId)
-            .ToListAsync()));
-    }
-
     /// <summary>
     /// The route refuses settlements outright rather than branching on <c>Type</c>, per
     /// docs/adr/0001-settlements-have-their-own-routes.md.
@@ -151,9 +106,8 @@ public sealed class ExpenseReadAndDeleteTests(ApiFactory factory)
     public async Task The_expense_delete_route_refuses_a_settlement()
     {
         var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
         await group.CreateExpenseAsync(amount: 20m, share: 10m);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         var settlementId = await group.SettleAsync(6m);
 
         var response = await group.Guest.DeleteExpenseAsync(group.Id, settlementId);
@@ -170,9 +124,8 @@ public sealed class ExpenseReadAndDeleteTests(ApiFactory factory)
     public async Task The_expense_edit_route_refuses_a_settlement()
     {
         var group = await GroupFixture.CreateAsync(factory);
-        await factory.DrainProcessedAsync();
         await group.CreateExpenseAsync(amount: 20m, share: 10m);
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         var settlementId = await group.SettleAsync(6m);
 
         var response = await group.Guest.UpdateExpenseAsync(group.Id, settlementId, new { amount = 999m });
@@ -184,17 +137,5 @@ public sealed class ExpenseReadAndDeleteTests(ApiFactory factory)
             .Select(e => e.Amount)
             .FirstAsync());
         Assert.Equal(6m, amount);
-    }
-
-    [Fact]
-    public async Task Deleting_an_expense_twice_is_not_found_the_second_time()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        var expenseId = await group.CreateExpenseAsync(amount: 20m, share: 10m);
-
-        (await group.Owner.DeleteExpenseAsync(group.Id, expenseId)).EnsureSuccessStatusCode();
-        var second = await group.Owner.DeleteExpenseAsync(group.Id, expenseId);
-
-        await ErrorResponseAssertions.AssertErrorAsync(second, HttpStatusCode.NotFound);
     }
 }

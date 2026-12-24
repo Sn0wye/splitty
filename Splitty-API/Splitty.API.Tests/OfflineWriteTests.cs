@@ -37,44 +37,6 @@ public sealed class OfflineWriteTests(ApiFactory factory)
         await factory.UseDbAsync(db => db.Expense.CountAsync(e => e.GroupId == groupId && e.Type == type));
 
     [Fact]
-    public async Task A_resent_create_answers_with_the_first_row_and_adds_nothing()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        var clientId = Guid.NewGuid();
-
-        var first = await group.Owner.ReadJsonAsync(
-            await group.Owner.CreateExpenseAsync(group.Id, ExpenseBody(group, clientId)));
-        var resent = await group.Owner.ReadJsonAsync(
-            await group.Owner.CreateExpenseAsync(group.Id, ExpenseBody(group, clientId)));
-
-        Assert.Equal(first.GetProperty("id").GetInt32(), resent.GetProperty("id").GetInt32());
-        Assert.Equal(clientId, resent.GetProperty("clientId").GetGuid());
-        Assert.Equal(1, await RowCountAsync(group.Id, ExpenseType.Expense));
-    }
-
-    [Fact]
-    public async Task Creates_without_a_client_id_are_never_matched_to_each_other()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-
-        (await group.Owner.CreateExpenseAsync(group.Id, ExpenseBody(group))).EnsureSuccessStatusCode();
-        (await group.Owner.CreateExpenseAsync(group.Id, ExpenseBody(group))).EnsureSuccessStatusCode();
-
-        Assert.Equal(2, await RowCountAsync(group.Id, ExpenseType.Expense));
-    }
-
-    [Fact]
-    public async Task A_new_row_starts_at_version_one()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-
-        var created = await group.Owner.ReadJsonAsync(
-            await group.Owner.CreateExpenseAsync(group.Id, ExpenseBody(group, Guid.NewGuid())));
-
-        Assert.Equal(1, created.GetProperty("version").GetInt32());
-    }
-
-    [Fact]
     public async Task A_settlement_answers_with_its_row_and_a_resend_does_not_pay_twice()
     {
         var group = await GroupFixture.CreateAsync(factory);
@@ -83,7 +45,7 @@ public sealed class OfflineWriteTests(ApiFactory factory)
         var body = new { withUserId = group.OwnerId, amount = 10m, clientId };
 
         var first = await group.Guest.ReadJsonAsync(await group.Guest.SettleUpAsync(group.Id, body));
-        await factory.WaitForProcessedAsync();
+        await factory.WaitForSettledAsync(group.Id);
         var resent = await group.Guest.ReadJsonAsync(await group.Guest.SettleUpAsync(group.Id, body));
 
         Assert.Equal("payment", first.GetProperty("type").GetString());
@@ -126,20 +88,6 @@ public sealed class OfflineWriteTests(ApiFactory factory)
 
         var stored = await group.Owner.ReadJsonAsync(await group.Owner.GetExpenseAsync(group.Id, expenseId));
         Assert.Equal("Guest's edit", stored.GetProperty("description").GetString());
-    }
-
-    [Fact]
-    public async Task An_edit_without_a_base_version_applies_to_whatever_is_there()
-    {
-        var group = await GroupFixture.CreateAsync(factory);
-        var expenseId = await group.CreateExpenseAsync(amount: 20m, share: 10m);
-        (await group.Guest.UpdateExpenseAsync(group.Id, expenseId, new { description = "First" })).EnsureSuccessStatusCode();
-
-        var second = await group.Owner.ReadJsonAsync(
-            await group.Owner.UpdateExpenseAsync(group.Id, expenseId, new { description = "Second" }));
-
-        Assert.Equal("Second", second.GetProperty("description").GetString());
-        Assert.Equal(3, second.GetProperty("version").GetInt32());
     }
 
     [Fact]

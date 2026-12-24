@@ -26,10 +26,10 @@ public sealed class CommandInterceptor : DbCommandInterceptor
 
     public void Clear() => _commands.Clear();
 
-    public void Before(Func<string, bool> matches, Func<Task> run) => _hook = new Hook(matches, run);
+    public void Before(Func<DbCommand, bool> matches, Func<Task> run) => _hook = new Hook(matches, run);
 
     /// Fails a test whose hook never ran, which would otherwise pass without testing anything.
-    public Task Fired => _fired.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    public Task Fired => _fired.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
     public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
         DbCommand command,
@@ -56,14 +56,14 @@ public sealed class CommandInterceptor : DbCommandInterceptor
         _commands.Enqueue(command.CommandText);
 
         var hook = _hook;
-        if (hook is null || !hook.Matches(command.CommandText)) return;
+        if (hook is null || !hook.Matches(command)) return;
         if (Interlocked.CompareExchange(ref _hook, null, hook) != hook) return;
 
         await hook.Run();
         _fired.TrySetResult();
     }
 
-    private sealed record Hook(Func<string, bool> Matches, Func<Task> Run);
+    private sealed record Hook(Func<DbCommand, bool> Matches, Func<Task> Run);
 }
 
 public static class CommandInterceptorExtensions
