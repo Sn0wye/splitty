@@ -12,8 +12,8 @@ struct OutboxTransport {
     var deleteSettlement: (_ groupId: Int, _ expenseId: Int) async throws -> Void
     /// Deletes an expense and every later one its recurring expense added, and stops it.
     var deleteFollowing: (_ groupId: Int, _ expenseId: Int) async throws -> Void
-    /// The group's rows as they are now, read when a "this and following" write met a row
-    /// that is gone or no longer repeats.
+    /// The group's rows as they are now, read when a write met a newer row it was not told
+    /// about, or one that is gone or no longer repeats.
     var expenses: (_ groupId: Int) async throws -> [Expense]
 
     static let live = OutboxTransport(
@@ -562,6 +562,26 @@ final class Outbox: ObservableObject {
                 }
                 return .confirmed(nil)
             }
+        } catch let error as APIError {
+            if case .refused(_, .versionConflict, let message) = error {
+                return await conflict(of: write, message: message, refusal: error)
+            }
+            return classify(error, for: write)
+        } catch {
+            return classify(error, for: write)
+        }
+    }
+
+    /// A conflict whose answer did not carry the newer row in a form this build reads: the
+    /// API writes that row's `type`, `category` and `splitMode` as numbers there, unlike
+    /// everywhere else. Reads the row instead.
+    private func conflict(of write: PendingWrite, message: String?, refusal: APIError) async -> Outcome {
+        do {
+            let rows = try await transport.expenses(write.groupId)
+            guard let theirs = rows.first(where: { $0.id == write.row.id }) else {
+                return .problem(.deletedElsewhere, refusal)
+            }
+            return classify(APIError.versionConflict(current: theirs, message: message), for: write)
         } catch {
             return classify(error, for: write)
         }

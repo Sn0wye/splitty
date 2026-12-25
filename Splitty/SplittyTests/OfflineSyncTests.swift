@@ -315,6 +315,25 @@ struct OutboxTests {
         #expect(server.updates.last?.category == nil)
     }
 
+    /// What the API answers today: it names the conflict, but the row it sends along does not
+    /// decode, so the newer row is read before merging.
+    @Test func aConflictWithoutAReadableRowReadsItAndMerges() async {
+        let server = FakeServer()
+        let outbox = outbox(server)
+        let base = stored(from: newExpense(), id: 50)
+        var theirs = PendingRows.applying(ExpenseUpdateRequest(groupId: 1, expenseId: 50, category: .taxi), to: base, members: [])
+        theirs.version = 2
+        server.rows = [theirs]
+        let mine = ExpenseUpdateRequest(groupId: 1, expenseId: 50, description: "Airport taxi", baseVersion: 1)
+        let row = PendingRows.applying(mine, to: base, members: [])
+        server.updateAnswers = [.failure(APIError.refused(409, code: .versionConflict, message: nil)), .success(theirs)]
+
+        let result = await outbox.submit(PendingWrite(id: UUID(), groupId: 1, action: .editExpense(mine, base: base, row: row)))
+
+        guard case .confirmed = result else { Issue.record("expected confirmed, got \(result)"); return }
+        #expect(server.updates.map(\.baseVersion) == [1, 2])
+    }
+
     @Test func aConflictOverTheSameFieldsWaitsForTheMember() async {
         let server = FakeServer()
         let outbox = outbox(server)

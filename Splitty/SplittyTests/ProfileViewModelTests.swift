@@ -16,7 +16,7 @@ struct ProfileViewModelTests {
             uploadAvatar: { _, _ in },
             prepareAvatar: { _, _ in Data() }
         )
-        viewModel = ProfileViewModel(user: Self.user, dataSource: source)
+        viewModel = ProfileViewModel(user: Self.user, dataSource: source, applyUser: { _ in })
 
         #expect(viewModel.canSave == false)
         viewModel.name = "   "
@@ -41,7 +41,7 @@ struct ProfileViewModelTests {
             uploadAvatar: { _, _ in },
             prepareAvatar: { _, _ in Data() }
         )
-        let viewModel = ProfileViewModel(user: Self.user, dataSource: source)
+        let viewModel = ProfileViewModel(user: Self.user, dataSource: source, applyUser: { _ in })
 
         viewModel.name = String(repeating: "a", count: 60) + "   "
         #expect(viewModel.name.count == 60)
@@ -161,7 +161,7 @@ struct ProfileViewModelTests {
             },
             prepareAvatar: { _, _ in Data([1]) }
         )
-        let viewModel = ProfileViewModel(user: Self.user, dataSource: source)
+        let viewModel = ProfileViewModel(user: Self.user, dataSource: source, applyUser: { _ in })
 
         await viewModel.uploadAvatar(Data([9]), crop: .fullImage)
         #expect(viewModel.uploadState == .failed(stage, "Upload failed"))
