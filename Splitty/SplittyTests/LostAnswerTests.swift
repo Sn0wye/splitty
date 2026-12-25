@@ -270,6 +270,31 @@ struct LostAnswerTests {
         #expect(list.groups.map(\.netBalanceCents) == [1000])
     }
 
+    /// Saved online, but no read after it gets through: the rows and the figures still agree.
+    @Test func whatWasJustSavedMovesTheFiguresWhenNoReadFollows() async {
+        saveCopies(rows: [dinner], net: -500, summary(1, 2, 500))
+        let outbox = launch()
+        let session = GroupSession(groupId: 1, dataSource: answering([dinner], net: -500, summary(1, 2, 500)),
+                                   cache: cache, outbox: outbox)
+        await session.appear().value
+        let offlineSession = GroupSession(groupId: 1, dataSource: unreachable(), cache: cache, outbox: outbox)
+        await offlineSession.appear().value
+
+        let ride = stored(taxi(outbox), id: 70)
+        await offlineSession.report(.expenseCreated(ride)).value
+        #expect(offlineSession.netBalanceCents == 1000)
+        #expect(offlineSession.displaySummary?.simplifiedDebts.map(\.amountCents) == [1000])
+
+        var dearer = TestExpense.make(id: 9, paidBy: 2, amount: 20, splitAmounts: [1: 10, 2: 10], date: dinner.date)
+        dearer.version = 2
+        await offlineSession.report(.expenseEdited(dearer)).value
+        #expect(offlineSession.netBalanceCents == 500)
+
+        #expect(await offlineSession.delete(ride).value == .deleted)
+        #expect(offlineSession.netBalanceCents == -1000)
+        #expect(offlineSession.displaySummary?.simplifiedDebts.map(\.amountCents) == [1000])
+    }
+
     /// Someone else paid since the rows were saved: the list has the new balance, so the copy is
     /// read again however recent it is.
     @Test func savedRowsAreReadAgainOnceTheListSaysTheyChanged() {

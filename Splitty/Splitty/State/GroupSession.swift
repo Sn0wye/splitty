@@ -378,6 +378,7 @@ final class GroupSession: ObservableObject {
     @discardableResult
     func report(_ write: GroupMoneyWrite) -> Task<Void, Never> {
         cancelRefresh()
+        let before = settledRows
         // A write still on this device moves no server figure, so nothing is pending for it:
         // the outbox's estimate covers it until it is sent.
         let queued = markQueued(write)
@@ -412,6 +413,16 @@ final class GroupSession: ObservableObject {
             if let old = row(id), old.type == .payment {
                 let edit = SettlementUpdateRequest(groupId: groupId, expenseId: id, amountCents: amountCents, date: date)
                 pendingRows[id] = .payment(PendingRows.applying(edit, to: old))
+            }
+        }
+        if !queued {
+            // The member's own net already moved with a payment, above.
+            if case .paymentRecorded = write {
+                latestSummary = latestSummary.map {
+                    LedgerMath.projected($0, adding: LedgerMath.move(from: before, to: settledRows), members: members)
+                }
+            } else if hasServerRows {
+                holdEstimate(LedgerMath.move(from: before, to: settledRows))
             }
         }
         publishRows()
@@ -647,12 +658,7 @@ final class GroupSession: ObservableObject {
             // way a payment made online is held, until the next settled read.
             let before = settledRows
             keep(write, stored: stored)
-            let moved = hasServerRows ? LedgerMath.move(from: before, to: settledRows) : write.nets
-            if let me = outbox?.userId, let mine = moved[me], mine != 0 {
-                serverGroup?.netBalanceCents += mine
-                pendingNetAdjustmentCents += mine
-            }
-            latestSummary = latestSummary.map { LedgerMath.projected($0, adding: moved, members: members) }
+            holdEstimate(hasServerRows ? LedgerMath.move(from: before, to: settledRows) : write.nets)
             needsPostWriteSettlement = true
             balancesPending = true
         case .groupCreated:
@@ -669,6 +675,15 @@ final class GroupSession: ObservableObject {
         }
         publishRows()
         beginRefresh()
+    }
+
+    /// Moves the figures on screen by a write the server has, until a settled read returns them.
+    private func holdEstimate(_ moved: [Int: Int]) {
+        if let me = outbox?.userId, let mine = moved[me], mine != 0 {
+            serverGroup?.netBalanceCents += mine
+            pendingNetAdjustmentCents += mine
+        }
+        latestSummary = latestSummary.map { LedgerMath.projected($0, adding: moved, members: members) }
     }
 
     /// Shows what a write the server has now applied left behind, until a read returns it.
@@ -1015,7 +1030,11 @@ final class GroupSession: ObservableObject {
             }
             needsPostWriteSettlement = true
             balancesPending = true
+            hiddenDeletionIds.subtract(removedIds)
+            let before = settledRows
             hideDeleted(removedIds)
+            // Rows that were already gone may be out of the server's figures too.
+            if outcome == .deleted { holdEstimate(LedgerMath.move(from: before, to: settledRows)) }
             publishRows()
             beginRefresh()
             return outcome
