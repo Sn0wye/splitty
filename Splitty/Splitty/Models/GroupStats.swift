@@ -5,8 +5,9 @@
 
 import Foundation
 
-/// `GET /group/{id}/stats`: group spend and the caller's share over one range, per leaf
-/// category. Both halves arrive together, so switching between them needs no request.
+/// Group spend and one member's share over one range, per leaf category. Worked out from the
+/// rows on this device, so it works without a network and counts writes not sent yet. The
+/// figures are the ones `GET /group/{id}/stats` gives for the same rows (`GroupStatsService`).
 struct GroupStats: Codable, Equatable {
     let group: SpendStats
     let mine: SpendStats
@@ -19,6 +20,38 @@ struct GroupStats: Codable, Equatable {
     }
 }
 
+extension GroupStats {
+    init(rows: [Expense], userId: Int, query: StatsQuery) {
+        let calendar = RecurringDueDays.calendar(in: TimeZone(identifier: query.timeZone) ?? .current)
+        let from = query.from.flatMap { Self.startOfDay($0, calendar: calendar) }
+        let to = query.to.flatMap { Self.startOfDay($0, calendar: calendar) }
+        let spent = rows.filter { row in
+            guard row.type == .expense, let date = row.effectiveDate else { return false }
+            if let from, date < from { return false }
+            if let to, date >= to { return false }
+            return true
+        }
+
+        group = SpendStats(rows: spent.map { ($0, Money.cents(from: $0.amount)) })
+        let shares = spent.map { row -> (row: Expense, cents: Int) in
+            let mine = row.splits.filter { $0.userId == userId }
+            return (row, mine.reduce(0) { $0 + Money.cents(from: $1.amount) })
+        }
+        // Every split is positive, so zero means the member has none.
+        mine = SpendStats(rows: shares.filter { $0.cents != 0 })
+    }
+
+    /// The instant a `yyyy-MM-dd` day starts. A midnight skipped by a daylight-saving jump is
+    /// the first instant after it, and one that happens twice is the earlier, as on the server.
+    static func startOfDay(_ day: String, calendar: Calendar) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3,
+              let noon = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12))
+        else { return nil }
+        return calendar.startOfDay(for: noon)
+    }
+}
+
 struct SpendStats: Codable, Equatable {
     @DecodedCents var totalCents: Int
     let expenseCount: Int
@@ -28,6 +61,37 @@ struct SpendStats: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case totalCents = "total"
         case expenseCount, categories
+    }
+}
+
+extension SpendStats {
+    private static let topPerCategory = 5
+
+    init(rows: [(row: Expense, cents: Int)]) {
+        var categories: [CategoryStats] = []
+        for (category, rows) in Dictionary(grouping: rows, by: \.row.category) {
+            let largest = rows.map { row, cents in
+                TopExpense(expenseId: row.id, description: row.description,
+                           date: row.date ?? row.createdAt, amountCents: cents)
+            }.sorted(by: TopExpense.ranksAbove)
+            let stats = CategoryStats(
+                category: category,
+                totalCents: rows.reduce(0) { $0 + $1.cents },
+                expenseCount: rows.count,
+                top: Array(largest.prefix(Self.topPerCategory))
+            )
+            if stats.totalCents != 0 { categories.append(stats) }
+        }
+        // The largest first, ties by the name the API gives the category.
+        categories.sort {
+            if $0.totalCents != $1.totalCents { return $0.totalCents > $1.totalCents }
+            return $0.category.rawValue < $1.category.rawValue
+        }
+        self.init(
+            totalCents: rows.reduce(0) { $0 + $1.cents },
+            expenseCount: rows.count,
+            categories: categories
+        )
     }
 }
 
@@ -77,6 +141,19 @@ struct TopExpense: Codable, Equatable {
     }
 
     var effectiveDate: Date? { Expense.parseTimestamp(date) }
+
+    /// The server's order: amount, then date, then id, all descending.
+    static func ranksAbove(_ lhs: TopExpense, _ rhs: TopExpense) -> Bool {
+        if lhs.amountCents != rhs.amountCents { return lhs.amountCents > rhs.amountCents }
+        let lhsDate = lhs.effectiveDate ?? .distantPast
+        let rhsDate = rhs.effectiveDate ?? .distantPast
+        if lhsDate != rhsDate { return lhsDate > rhsDate }
+        return rank(ofId: lhs.expenseId) > rank(ofId: rhs.expenseId)
+    }
+
+    /// An expense not sent yet has a negative id, lower for each newer one. It will get a
+    /// higher id than any the server has given, so it ranks as the newest.
+    private static func rank(ofId id: Int) -> Int { id < 0 ? .max + id : id }
 }
 
 /// Group = group spend, Mine = share.
@@ -87,15 +164,14 @@ enum ChartsLens: CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-/// What the stats route is asked for: local dates, `to` exclusive, read in `timeZone`.
+/// A period as the stats route takes it: local dates, `to` exclusive, read in `timeZone`.
 struct StatsQuery: Equatable {
     let from: String?
     let to: String?
     let timeZone: String
 }
 
-/// A named period. The server has none of these: each resolves to two local dates on the
-/// client, so adding one is a client-only change.
+/// A named period, resolved to two local dates.
 enum ChartsRange: CaseIterable, Identifiable {
     case month
     case threeMonths
@@ -104,8 +180,7 @@ enum ChartsRange: CaseIterable, Identifiable {
 
     var id: Self { self }
 
-    /// `calendar` must be Gregorian, since the server reads `YYYY-MM-DD` as Gregorian
-    /// dates; its time zone is the one sent.
+    /// `calendar` must be Gregorian, since `YYYY-MM-DD` names Gregorian dates.
     func query(now: Date, calendar: Calendar) -> StatsQuery {
         let timeZone = calendar.timeZone.identifier
         let bounds: (from: Date, to: Date)? = switch self {

@@ -8,9 +8,12 @@ import Foundation
 struct ChartsDataSource {
     var stats: (Int, StatsQuery) async throws -> GroupStats
 
-    static let live = ChartsDataSource(
-        stats: { try await GroupService.shared.getStats(groupId: $0, query: $1) }
-    )
+    /// Works the figures out from `rows`, read anew on every load.
+    static func onDevice(userId: Int, rows: @escaping @MainActor () -> [Expense]) -> ChartsDataSource {
+        ChartsDataSource { _, query in
+            GroupStats(rows: await rows(), userId: userId, query: query)
+        }
+    }
 }
 
 /// One heading's share of the donut.
@@ -41,28 +44,13 @@ struct ChartsLegendRow: Identifiable, Equatable {
 /// One row of Biggest expenses, priced by the lens: the full amount under group spend,
 /// the caller's split under share.
 struct ChartsTopExpense: Identifiable, Equatable {
-    let id: Int
-    let description: String
+    let expense: TopExpense
     let category: ExpenseCategory
-    let date: Date?
-    let cents: Int
 
-    init(_ expense: TopExpense, category: ExpenseCategory) {
-        id = expense.expenseId
-        description = expense.description
-        self.category = category
-        date = expense.effectiveDate
-        cents = expense.amountCents
-    }
-
-    /// The server's order: amount, then date, then id, all descending.
-    static func ranksAbove(_ lhs: ChartsTopExpense, _ rhs: ChartsTopExpense) -> Bool {
-        if lhs.cents != rhs.cents { return lhs.cents > rhs.cents }
-        let lhsDate = lhs.date ?? .distantPast
-        let rhsDate = rhs.date ?? .distantPast
-        if lhsDate != rhsDate { return lhsDate > rhsDate }
-        return lhs.id > rhs.id
-    }
+    var id: Int { expense.expenseId }
+    var description: String { expense.description }
+    var date: Date? { expense.effectiveDate }
+    var cents: Int { expense.amountCents }
 }
 
 @MainActor
@@ -103,7 +91,7 @@ final class ChartsViewModel: ObservableObject {
 
     init(
         groupId: Int,
-        dataSource: ChartsDataSource = .live,
+        dataSource: ChartsDataSource,
         now: @escaping () -> Date = Date.init,
         calendar: Calendar = ChartsViewModel.deviceCalendar
     ) {
@@ -113,8 +101,7 @@ final class ChartsViewModel: ObservableObject {
         self.calendar = calendar
     }
 
-    /// Gregorian whatever the device calendar is, since the server reads Gregorian dates,
-    /// in the device's own zone.
+    /// Gregorian whatever the device calendar is, like the server's, in the device's own zone.
     nonisolated static var deviceCalendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
@@ -174,8 +161,8 @@ final class ChartsViewModel: ObservableObject {
         return Array(
             spend.categories
                 .filter { selectedHeading == nil || Self.heading(of: $0.category) == selectedHeading }
-                .flatMap { category in category.top.map { ChartsTopExpense($0, category: category.category) } }
-                .sorted(by: ChartsTopExpense.ranksAbove)
+                .flatMap { category in category.top.map { ChartsTopExpense(expense: $0, category: category.category) } }
+                .sorted { TopExpense.ranksAbove($0.expense, $1.expense) }
                 .prefix(5)
         )
     }
@@ -229,13 +216,13 @@ final class ChartsViewModel: ObservableObject {
         }
     }
 
-    /// Both halves are already loaded, so this never fetches.
+    /// Both halves are already loaded, so this loads nothing.
     func select(_ lens: ChartsLens) {
         self.lens = lens
         dropEmptySelection()
     }
 
-    /// Moves the range at once, so the picker never snaps back, and owns the fetch for it.
+    /// Moves the range at once, so the picker never snaps back, and owns the load for it.
     @discardableResult
     func select(_ range: ChartsRange) -> Task<Void, Never> {
         if range != self.range {
@@ -246,8 +233,8 @@ final class ChartsViewModel: ObservableObject {
         return rangeTask ?? Task {}
     }
 
-    /// Fetches the current range. Loaded numbers stay on screen until the answer arrives,
-    /// so neither a range change nor a refresh after a write blanks the sheet.
+    /// Loads the current range. Loaded numbers stay on screen until the answer arrives,
+    /// so neither a range change nor a change to the rows blanks the sheet.
     func load() async {
         loadGeneration += 1
         let generation = loadGeneration

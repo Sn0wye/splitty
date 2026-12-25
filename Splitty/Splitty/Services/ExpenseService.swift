@@ -82,10 +82,6 @@ class ExpenseService {
         try await APIClient.shared.request(endpoint: "/group/\(groupId)/expenses")
     }
     
-    func getExpense(groupId: Int, expenseId: Int) async throws -> Expense {
-        try await APIClient.shared.request(endpoint: "/group/\(groupId)/expenses/\(expenseId)")
-    }
-    
     func createExpense(_ request: NewExpenseRequest) async throws -> Expense {
         var body: [String: Any] = [
             "groupId": request.groupId,

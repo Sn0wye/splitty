@@ -100,26 +100,6 @@ enum ReviewSamples {
         return expenses
     }
 
-    /// Spend over the sample timeline, filtered to the range asked for the way the server
-    /// would, so each range the picker moves to lands on different numbers.
-    static func stats(for query: StatsQuery, expenses: [Expense]) -> GroupStats {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: query.timeZone) ?? .current
-        let from = query.from.flatMap { localDate($0, calendar: calendar) }
-        let to = query.to.flatMap { localDate($0, calendar: calendar) }
-
-        let inRange = expenses.filter { expense in
-            guard expense.type == .expense, let date = expense.effectiveDate else { return false }
-            return (from.map { date >= $0 } ?? true) && (to.map { date < $0 } ?? true)
-        }
-        return GroupStats(
-            group: spend(inRange) { Money.cents(from: $0.amount) },
-            mine: spend(inRange) { expense in
-                Money.cents(from: expense.splits.first { $0.userId == currentUserId }?.amount ?? 0)
-            }
-        )
-    }
-
     /// Waits long enough for the loading and updating states to be seen, then answers.
     static func charts(expenses: [Expense], failingFirstLoad: Bool = false) -> ChartsDataSource {
         let attempts = AttemptCounter()
@@ -127,7 +107,7 @@ enum ReviewSamples {
             try await Task.sleep(for: .milliseconds(600))
             attempts.count += 1
             if failingFirstLoad, attempts.count == 1 { throw APIError.networkError(URLError(.notConnectedToInternet)) }
-            return stats(for: query, expenses: expenses)
+            return GroupStats(rows: expenses, userId: currentUserId, query: query)
         }
     }
 
@@ -229,34 +209,6 @@ enum ReviewSamples {
 
     private final class AttemptCounter {
         var count = 0
-    }
-
-    private static func spend(_ expenses: [Expense], cents: (Expense) -> Int) -> SpendStats {
-        let byCategory = Dictionary(grouping: expenses.filter { cents($0) > 0 }, by: \.category)
-        let categories = byCategory.map { category, rows in
-            CategoryStats(
-                category: category,
-                totalCents: rows.reduce(0) { $0 + cents($1) },
-                expenseCount: rows.count,
-                top: rows
-                    .sorted { cents($0) > cents($1) }
-                    .prefix(5)
-                    .map { TopExpense(expenseId: $0.id, description: $0.description, date: $0.date ?? $0.createdAt, amountCents: cents($0)) }
-            )
-        }
-        .sorted { $0.totalCents > $1.totalCents }
-
-        return SpendStats(
-            totalCents: categories.reduce(0) { $0 + $1.totalCents },
-            expenseCount: categories.reduce(0) { $0 + $1.expenseCount },
-            categories: categories
-        )
-    }
-
-    private static func localDate(_ value: String, calendar: Calendar) -> Date? {
-        let parts = value.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3 else { return nil }
-        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
     }
 
     private static func day(_ daysAgo: Int, from now: Date, calendar: Calendar) -> String {
@@ -615,7 +567,10 @@ extension ReviewSamples {
                 update: { _ in throw unreachable },
                 deleteExpense: { _, _ in throw unreachable },
                 settle: { _, _, _ in throw unreachable },
-                deleteSettlement: { _, _ in throw unreachable }
+                updateSettlement: { _ in throw unreachable },
+                deleteSettlement: { _, _ in throw unreachable },
+                deleteFollowing: { _, _ in throw unreachable },
+                expenses: { _ in throw unreachable }
             ),
             isOnline: false,
             wait: { _ in try await Task.sleep(for: .seconds(3600)) }

@@ -121,6 +121,17 @@ final class AppState: ObservableObject {
            let group = current.group {
             return .resolve(groups: [group], currentGroupId: currentGroupId)
         }
-        return .resolve(groups: try await fetchGroups(), currentGroupId: currentGroupId)
+        let saved = groupSessions.outbox?.cache?.groups?.groups ?? []
+        let groups: [Group]
+        if groupSessions.outbox?.isOnline == false, !saved.isEmpty {
+            groups = saved
+        } else {
+            do {
+                groups = try await fetchGroups()
+            } catch where !saved.isEmpty && !error.isCancellation {
+                groups = saved
+            }
+        }
+        return .resolve(groups: groups, currentGroupId: currentGroupId)
     }
 }

@@ -7,11 +7,12 @@ import SwiftUI
 import Charts
 
 /// What the group spent its money on, as group spend or as the caller's share: a donut per
-/// category heading and the biggest expenses. Every number comes from the stats route.
+/// category heading and the biggest expenses. Every number comes from the group's rows on
+/// this device.
 struct ChartsView: View {
     let currentUserId: Int
     let members: [GroupMember]
-    /// The group screen's loaded list, which a biggest expense opens from when it can.
+    /// The group screen's rows, which the charts count and a biggest expense opens from.
     let expenses: [Expense]
     /// Without an expense there is nothing to chart, so the sheet asks for one instead.
     let hasExpenses: Bool
@@ -30,7 +31,7 @@ struct ChartsView: View {
         expenses: [Expense],
         hasExpenses: Bool,
         onAddExpense: @escaping () -> Void,
-        dataSource: ChartsDataSource = .live
+        dataSource: ChartsDataSource
     ) {
         self.currentUserId = currentUserId
         self.members = members
@@ -82,18 +83,18 @@ struct ChartsView: View {
             }
             .navigationDestination(item: $selectedExpenseId) { expenseId in
                 ChartsExpenseDestination(
-                    groupId: viewModel.groupId,
                     expenseId: expenseId,
                     currentUserId: currentUserId,
                     members: members,
-                    expenses: expenses,
-                    onMoneyWrite: completedMoneyWrite
+                    expenses: expenses
                 )
             }
             // The root reappears after every pushed detail; only a first load is owed then.
             .task(id: hasExpenses) {
                 if hasExpenses, viewModel.state == .loading { await viewModel.load() }
             }
+            // A write made here, a refresh, or a queued write the server answered.
+            .onChange(of: expenses) { Task { await viewModel.load() } }
             .animation(motion, value: viewModel.lens)
             .animation(motion, value: viewModel.state)
             .animation(motion, value: viewModel.isUpdating)
@@ -101,11 +102,6 @@ struct ChartsView: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-    }
-
-    /// The detail reports to the group session; Charts reloads its own range.
-    private func completedMoneyWrite() {
-        Task { await viewModel.load() }
     }
 
     private var controls: some View {
@@ -427,48 +423,32 @@ private struct BiggestExpenses: View {
     }
 }
 
-/// Opens a biggest expense from the group's loaded list, reading it by id when the list
-/// does not have it.
+/// Opens a biggest expense from the group's rows, which are the ones the charts counted.
 private struct ChartsExpenseDestination: View {
-    let groupId: Int
     let expenseId: Int
     let currentUserId: Int
     let members: [GroupMember]
     let expenses: [Expense]
-    let onMoneyWrite: () -> Void
 
-    @State private var fetched: Expense?
-    @State private var failure: LoadFailure?
+    @State private var opened: Expense?
 
     var body: some View {
-        if let expense = expenses.first(where: { $0.id == expenseId }) ?? fetched {
+        if let expense = expenses.first(where: { $0.id == expenseId }) ?? moved ?? opened {
             ExpenseDetailView(
                 expense: expense,
                 members: members,
                 currentUserId: currentUserId,
-                timelineExpenses: expenses,
-                onMoneyWrite: onMoneyWrite
+                timelineExpenses: expenses
             )
-            // A delete refreshes the list before the pop lands; the row that just left it
-            // stays on screen rather than being read again.
-            .onAppear { fetched = expense }
-        } else if let failure {
-            ScrollView {
-                LoadFailureView(failure: failure, title: L10n.Expense.loadFailed, retry: fetch)
-            }
-            .background(Color("background"))
-        } else {
-            ProgressView { Text(L10n.Common.loading) }
-                .task { await fetch() }
+            // A delete takes the row off the list before the pop lands; it stays on screen
+            // until then.
+            .onAppear { opened = expense }
         }
     }
 
-    private func fetch() async {
-        do {
-            fetched = try await ExpenseService.shared.getExpense(groupId: groupId, expenseId: expenseId)
-        } catch {
-            if !error.isCancellation { failure = LoadFailure(error) }
-        }
+    /// The same expense under the id the server gave it, when it was sent while open here.
+    private var moved: Expense? {
+        opened?.clientId.flatMap { clientId in expenses.first { $0.clientId == clientId } }
     }
 }
 

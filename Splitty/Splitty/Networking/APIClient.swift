@@ -227,6 +227,11 @@ enum APIError: Error, LocalizedError {
         }
     }
 
+    var isBadRequest: Bool {
+        if case .httpError(400, _) = self { return true }
+        return false
+    }
+
     var errorDescription: String? {
         switch self {
         case .missingBaseURL:

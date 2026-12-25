@@ -79,7 +79,8 @@ struct SettlementDetailView: View {
             SettleUpSheet(
                 session: session,
                 currentUserId: currentUserId,
-                settlement: settlement
+                settlement: settlement,
+                dataSource: session.settleUpDataSource()
             )
         }
         .alert(

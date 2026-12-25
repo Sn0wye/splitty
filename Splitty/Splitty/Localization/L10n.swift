@@ -395,7 +395,6 @@ enum L10n {
 
     enum Expense {
         static var title: String { text("expense.title", default: "Expense") }
-        static var loadFailed: String { text("expense.load_failed", default: "Couldn't load this expense") }
         static var newExpense: String { text("expense.new", default: "New expense") }
         static var editExpense: String { text("expense.edit", default: "Edit expense") }
         static var whatFor: String { text("expense.what_for", default: "What was it for?") }
@@ -870,6 +869,12 @@ enum L10n {
         static var kindNewExpense: String { text("sync.kind_new_expense", default: "New expense") }
         static var kindEdit: String { text("sync.kind_edit", default: "Edit") }
         static var kindDelete: String { text("sync.kind_delete", default: "Deletion") }
+        static var kindEditFollowing: String {
+            text("sync.kind_edit_following", default: "Edit, this and following")
+        }
+        static var kindDeleteFollowing: String {
+            text("sync.kind_delete_following", default: "Deletion, this and following")
+        }
         static var kindNewPayment: String { text("sync.kind_new_payment", default: "New payment") }
         static var problemConflict: String {
             text("sync.problem_conflict", default: "Someone else changed the same details.")

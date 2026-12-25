@@ -215,6 +215,14 @@ struct GroupSnapshot: Codable {
     static func key(groupId: Int) -> String { "group.\(groupId)" }
 }
 
+/// A group's active recurring expenses as this device last read them.
+struct PlansSnapshot: Codable, Equatable {
+    var plans: [RecurringPlan]
+    var savedAt: Date
+
+    static func key(groupId: Int) -> String { "plans.\(groupId)" }
+}
+
 /// The groups list as this device last read it.
 struct GroupsSnapshot: Codable {
     var groups: [Group]

@@ -173,15 +173,21 @@ struct LocalStoreTests {
 
 /// A server the outbox talks to, answering each call with what the test queued.
 @MainActor
-private final class FakeServer {
+final class FakeServer {
     var creates: [NewExpenseRequest] = []
     var updates: [ExpenseUpdateRequest] = []
     var deletes: [Int] = []
     var settles: [(SettleDraft, UUID)] = []
+    var settlementUpdates: [SettlementUpdateRequest] = []
+    var followingDeletes: [Int] = []
     var createAnswers: [Result<Expense, Error>] = []
     var updateAnswers: [Result<Expense, Error>] = []
     var deleteAnswers: [Error?] = []
     var settleAnswers: [Result<Expense, Error>] = []
+    var settlementUpdateAnswers: [Result<Expense, Error>] = []
+    var followingDeleteAnswers: [Error?] = []
+    /// The group's rows, for a write that has to look at what is left.
+    var rows: [Expense] = []
 
     var transport: OutboxTransport {
         OutboxTransport(
@@ -195,7 +201,16 @@ private final class FakeServer {
                 self.settles.append((draft, clientId))
                 return try self.settleAnswers.removeFirst().get()
             } },
-            deleteSettlement: { _, id in try await MainActor.run { self.deletes.append(id) } }
+            updateSettlement: { request in try await MainActor.run {
+                self.settlementUpdates.append(request)
+                return try self.settlementUpdateAnswers.removeFirst().get()
+            } },
+            deleteSettlement: { _, id in try await MainActor.run { self.deletes.append(id) } },
+            deleteFollowing: { _, id in try await MainActor.run {
+                self.followingDeletes.append(id)
+                if !self.followingDeleteAnswers.isEmpty, let error = self.followingDeleteAnswers.removeFirst() { throw error }
+            } },
+            expenses: { _ in await MainActor.run { self.rows } }
         )
     }
 }
