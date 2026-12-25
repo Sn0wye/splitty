@@ -35,12 +35,14 @@ struct GroupFormSheet: View {
                         TextField(L10n.GroupSettings.name, text: $viewModel.name)
                             .focused($nameFocused)
                     }
+                    if let message = viewModel.nameMessage { fieldMessage(message) }
 
                     HStack(alignment: .top, spacing: 14) {
                         fieldIcon("text.alignleft")
                         TextField(L10n.GroupSettings.descriptionOptional, text: $viewModel.description, axis: .vertical)
                             .lineLimit(1...3)
                     }
+                    if let message = viewModel.descriptionMessage { fieldMessage(message) }
                 }
 
                 Section {
@@ -110,6 +112,12 @@ struct GroupFormSheet: View {
                 dismiss()
             }
         }
+    }
+
+    private func fieldMessage(_ message: String) -> some View {
+        Text(message)
+            .font(.footnote)
+            .foregroundStyle(.red)
     }
 
     private func fieldIcon(_ systemName: String) -> some View {

@@ -41,6 +41,15 @@ struct Credentials: Codable, Equatable, Sendable {
         )
     }
 
+    /// Whether `other` was issued to the same user. A token that names nobody is given the
+    /// benefit of the doubt.
+    func isSameUser(asAccessToken other: String) -> Bool {
+        guard let mine = accessTokenUser?.id,
+              let theirs = Credentials(accessToken: other, refreshToken: "").accessTokenUser?.id
+        else { return true }
+        return mine == theirs
+    }
+
     private var accessTokenClaims: [String: Any]? {
         let segments = accessToken.components(separatedBy: ".")
         guard segments.count == 3 else { return nil }

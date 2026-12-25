@@ -141,12 +141,10 @@ class AuthenticationManager: ObservableObject {
     }
 
     /// Loads the profile on a launch that skipped the sign-in screen, or when the app comes
-    /// back to the foreground without having reached the server. The request
-    /// refreshes an expired access token first, so a 401 here means the server rejected
-    /// the refresh token too. A network blip leaves the session alone for a later screen
-    /// to retry, but a server that answers and does not recognize the user means there is
-    /// no session to keep: log out so the login screen shows instead of a
-    /// half-authenticated app.
+    /// back to the foreground without having reached the server. The request refreshes a
+    /// rejected access token first, so a 401 here means the server rejected the sign-in itself:
+    /// it was revoked, or the account was deactivated or deleted. Only that signs out. Any other
+    /// answer, a refusal by something in between included, says nothing about the sign-in.
     func hydrateCurrentUser() async {
         guard isAuthenticated, !isCurrent else { return }
         let launchUserId = currentUser?.id
@@ -160,7 +158,7 @@ class AuthenticationManager: ObservableObject {
             return
         } catch let error as APIError {
             switch error {
-            case .httpError(400..<500, _), .noAuthToken:
+            case .httpError(401, _), .noAuthToken:
                 print("🔴 Server rejected the stored session (\(error)) - forcing logout")
                 logout()
             default:

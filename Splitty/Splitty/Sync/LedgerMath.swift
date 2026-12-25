@@ -28,6 +28,13 @@ enum LedgerMath {
         return nets
     }
 
+    /// How each member's net moves when a group's rows go from `old` to `new`. Members whose
+    /// net stays are left out.
+    static func move(from old: [Expense], to new: [Expense]) -> [Int: Int] {
+        let nets = new.reduce(into: [Int: Int]()) { $0 = adding($0, nets(of: $1)) }
+        return old.reduce(into: nets) { $0 = adding($0, Self.nets(of: $1).mapValues { -$0 }) }.filter { $0.value != 0 }
+    }
+
     static func adding(_ lhs: [Int: Int], _ rhs: [Int: Int]) -> [Int: Int] {
         lhs.merging(rhs, uniquingKeysWith: +)
     }

@@ -740,10 +740,13 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   groups list, their profile, each group's last snapshot (group, expenses, summary) and last
   Plans answer, and the **outbox**: writes made on this device that the server has not
   confirmed. A session opens on its snapshot and keeps it when a read fails; the groups list
-  saves every group's rows after it loads, reading expenses and summary only, never `GET
+  saves the rows of every group it has no current copy of after it loads (under an hour old, with
+  the net and `lastActivityAt` the list shows), reading expenses and summary only, never `GET
   group`, which catches recurring expenses up. `Outbox` sends writes one at a time in the order
   they were made, under the write's id as `clientId` or `opId`, retries network failures with
-  backoff and again when the path comes back or the app returns to the foreground, and merges a
+  backoff and again when the path comes back or the app returns to the foreground. A write the
+  server fails on waits alone with the rest of its group; two in a row pause the whole queue. It
+  merges a
   write into the last one queued for the same row unless the server may already have that one.
   Expense creates, edits and deletes, "this and following" ones included, and payments, their
   edits and deletes go through it. So do group details, leaving, removing a member, and the
@@ -767,7 +770,9 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   balance brings the group or the member back with a notice there. A refusal on a write's first send is shown where
   it was made, as before. While writes are queued the header net and the debts are an
   **estimate**: the server's simplified debts give every member's net, each queued write adds
-  its change, and `LedgerMath` simplifies them again with the server's greedy order. A cold
+  its change, and `LedgerMath` simplifies them again with the server's greedy order. A confirmed write
+  updates the saved copies too, and the group and the list hold that figure until the server's
+  own moves. A cold
   launch with no network reads who is signed in from the stored access token's claims, so the
   app opens on that user's copy. A sign-out the member chooses deletes the copy and warns when
   unsent writes would go with it; a sign-out forced by a rejected refresh keeps it. A debug

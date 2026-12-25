@@ -52,6 +52,9 @@ enum L10n {
         static var cancel: String { text("common.cancel", default: "Cancel") }
         static var ok: String { text("common.ok", default: "OK") }
         static var save: String { text("common.save", default: "Save") }
+        static func tooLong(_ limit: Int) -> String {
+            format("common.too_long", default: "Use %lld characters or fewer.", limit)
+        }
         static var create: String { text("common.create", default: "Create") }
         static var edit: String { text("common.edit", default: "Edit") }
         static var delete: String { text("common.delete", default: "Delete") }

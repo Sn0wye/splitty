@@ -118,6 +118,7 @@ struct GroupView: View {
             }
             // A stop or an edit made from here, or one the server has now answered.
             .onChange(of: session.unsentWrites.map(\.id)) { Task { await plans.load() } }
+            .environment(\.currency, session.currency)
         }
         .navigationDestination(isPresented: $showingSettings) {
             if let group = session.group, let currentUserId {
@@ -266,7 +267,10 @@ struct GroupView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .refreshable { await session.refresh() }
+        .refreshable {
+            session.outbox?.resume()
+            await session.refresh()
+        }
         // The title lives in the scroll content, so the toolbar picks it up as it leaves.
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top > titleCollapseOffset
@@ -459,6 +463,7 @@ struct GroupView: View {
         }
     }
 
+    /// Pushed screens, which do not inherit this view's `currency`.
     @ViewBuilder
     private func detail(for expenseId: Int, currentUserId: Int) -> some View {
         let opened = selectedExpense?.id == expenseId ? selectedExpense : nil
@@ -471,12 +476,14 @@ struct GroupView: View {
                     currentUserId: currentUserId,
                     timelineExpenses: session.expenses
                 )
+                .environment(\.currency, session.currency)
             case .payment:
                 SettlementDetailView(
                     settlement: expense,
                     currentUserId: currentUserId,
                     session: session
                 )
+                .environment(\.currency, session.currency)
             }
         }
     }

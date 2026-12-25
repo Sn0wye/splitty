@@ -56,7 +56,8 @@ struct GroupsView: View {
                     } else {
                         ForEach(viewModel.groups) { group in
                             GroupCard(group: group, liveBalance: appState.groupSessions.liveBalance(for: group.id)) {
-                                appState.openGroup(group.id, seed: group)
+                                // As the server lists it: the session adds the unsent changes itself.
+                                appState.openGroup(group.id, seed: viewModel.group(group.id) ?? group)
                             }
                         }
 
@@ -69,7 +70,10 @@ struct GroupsView: View {
             .accessibilityIdentifier("groups.scroll")
             .performanceScrollSignpost(.groupsScroll)
             .refreshable {
-                if !isReview { await reloadGroups() }
+                if !isReview {
+                    appState.groupSessions.outbox?.resume()
+                    await reloadGroups()
+                }
             }
             // Same as a group's screen: the title scrolls with the list, and the bar picks
             // it up as it leaves.

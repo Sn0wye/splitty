@@ -62,6 +62,8 @@ final class GroupSession: ObservableObject {
 
     /// The rows the server last answered with, before anything this device adds to them.
     private var serverRows: [Expense] = []
+    /// Whether `serverRows` is an answer or a saved copy, rather than nothing yet.
+    private var hasServerRows = false
     /// Payments recorded through the server but not in its rows yet, under negative ids.
     private var pendingPayments: [Expense] = []
     private var pendingPaymentIds: Set<Int> { Set(pendingPayments.map(\.id)) }
@@ -82,6 +84,9 @@ final class GroupSession: ObservableObject {
     /// The outbox writes this session shows as not yet sent. A write a screen is still
     /// waiting on is not in here: that screen reports it once it knows how it went.
     private var queuedWriteIds: Set<UUID> = []
+    /// How those writes move each member's net, worked out from the rows they leave: one the
+    /// server has already applied, whose answer was lost, changes nothing in rows read since.
+    @Published private var queuedNets: [Int: Int] = [:]
     /// When the rows on screen were read, once a read has failed and they are this device's
     /// copy. Nil while the server's answer is still coming, and once a read succeeds.
     @Published private(set) var savedAt: Date?
@@ -172,9 +177,13 @@ final class GroupSession: ObservableObject {
         if isOnlyHere {
             serverGroup = outbox?.unsentGroup(groupId)
             latestSummary = .settled
+            hasServerRows = true
             hasLoadedExpenses = true
         }
-        if let snapshot = cache?.snapshot(groupId: groupId) { restore(snapshot) }
+        if let snapshot = cache?.snapshot(groupId: groupId) {
+            restore(snapshot)
+            outbox?.recognize(snapshot.expenses)
+        }
         // A group whose rows were never read still has its entry in the saved groups list.
         if serverGroup == nil { serverGroup = cache?.groups?.groups.first { $0.id == groupId } }
         if let outbox {
@@ -216,8 +225,7 @@ final class GroupSession: ObservableObject {
     /// again, the way the server will once it has them. An estimate while `hasUnsentWrites`.
     var displaySummary: GroupBalanceSummary? {
         guard let latestSummary else { return nil }
-        let nets = queuedWrites.reduce(into: [Int: Int]()) { $0 = LedgerMath.adding($0, $1.nets) }
-        return LedgerMath.projected(latestSummary, adding: nets, members: members)
+        return LedgerMath.projected(latestSummary, adding: queuedNets, members: members)
     }
 
     /// True while the figures on screen count writes the server has not seen.
@@ -241,10 +249,7 @@ final class GroupSession: ObservableObject {
         return outbox.writes(for: groupId).filter { queuedWriteIds.contains($0.id) }
     }
 
-    private var queuedNetCents: Int {
-        guard let me = outbox?.userId else { return 0 }
-        return queuedWrites.reduce(0) { $0 + ($1.nets[me] ?? 0) }
-    }
+    private var queuedNetCents: Int { outbox?.userId.flatMap { queuedNets[$0] } ?? 0 }
 
     /// The outbox write behind a row: by the id it was created under, then by the row it touches.
     private func write(for expense: Expense) -> PendingWrite? {
@@ -373,6 +378,7 @@ final class GroupSession: ObservableObject {
     @discardableResult
     func report(_ write: GroupMoneyWrite) -> Task<Void, Never> {
         cancelRefresh()
+        let before = settledRows
         // A write still on this device moves no server figure, so nothing is pending for it:
         // the outbox's estimate covers it until it is sent.
         let queued = markQueued(write)
@@ -407,6 +413,16 @@ final class GroupSession: ObservableObject {
             if let old = row(id), old.type == .payment {
                 let edit = SettlementUpdateRequest(groupId: groupId, expenseId: id, amountCents: amountCents, date: date)
                 pendingRows[id] = .payment(PendingRows.applying(edit, to: old))
+            }
+        }
+        if !queued {
+            // The member's own net already moved with a payment, above.
+            if case .paymentRecorded = write {
+                latestSummary = latestSummary.map {
+                    LedgerMath.projected($0, adding: LedgerMath.move(from: before, to: settledRows), members: members)
+                }
+            } else if hasServerRows {
+                holdEstimate(LedgerMath.move(from: before, to: settledRows))
             }
         }
         publishRows()
@@ -552,6 +568,8 @@ final class GroupSession: ObservableObject {
             serverGroup = loadedGroup
         }
 
+        // Last, so what it settles is counted against these rows and figures.
+        if let loadedExpenses { outbox?.recognize(loadedExpenses) }
         return generation
     }
 
@@ -638,13 +656,11 @@ final class GroupSession: ObservableObject {
         case .confirmed(_, let stored):
             // The server has it now but its figures may not yet: hold the estimate the
             // way a payment made online is held, until the next settled read.
-            if let me = outbox?.userId, let mine = write.nets[me], mine != 0 {
-                serverGroup?.netBalanceCents += mine
-                pendingNetAdjustmentCents += mine
-            }
+            let before = settledRows
+            keep(write, stored: stored)
+            holdEstimate(hasServerRows ? LedgerMath.move(from: before, to: settledRows) : write.nets)
             needsPostWriteSettlement = true
             balancesPending = true
-            keep(write, stored: stored)
         case .groupCreated:
             break
         case .dropped:
@@ -661,6 +677,15 @@ final class GroupSession: ObservableObject {
         beginRefresh()
     }
 
+    /// Moves the figures on screen by a write the server has, until a settled read returns them.
+    private func holdEstimate(_ moved: [Int: Int]) {
+        if let me = outbox?.userId, let mine = moved[me], mine != 0 {
+            serverGroup?.netBalanceCents += mine
+            pendingNetAdjustmentCents += mine
+        }
+        latestSummary = latestSummary.map { LedgerMath.projected($0, adding: moved, members: members) }
+    }
+
     /// Shows what a write the server has now applied left behind, until a read returns it.
     private func keep(_ write: PendingWrite, stored: Expense?) {
         switch write.action {
@@ -670,8 +695,7 @@ final class GroupSession: ObservableObject {
             if let stored { pendingRows[stored.id] = .payment(stored) }
         case .editFollowing:
             // Not held against the read, for the reason `expenseEditedWithFollowing` is not.
-            serverRows = RecurringProjection.applying(write, to: serverRows)
-            if let stored { replaceServerRow(stored) }
+            serverRows = write.confirmed(in: serverRows, stored: stored)
             for change in write.changes { pendingRows.removeValue(forKey: change.id) }
         case .deleteExpense, .deleteSettlement, .deleteFollowing:
             let left = Set(RecurringProjection.applying(write, to: serverRows).map(\.id))
@@ -690,6 +714,7 @@ final class GroupSession: ObservableObject {
 
     private func publishExpenses(_ loadedExpenses: [Expense]) {
         serverRows = loadedExpenses
+        hasServerRows = true
         for (id, pending) in Array(pendingRows) {
             if let stored = loadedExpenses.first(where: { $0.id == id }),
                pending.matches(stored) || pending.isSuperseded(by: stored) {
@@ -722,14 +747,25 @@ final class GroupSession: ObservableObject {
         successfulDeletionIds.subtract(confirmedAbsent)
     }
 
-    /// The timeline: the server's rows, then what it has confirmed but not returned yet, then
-    /// each write still on this device, in the order it was made.
-    private func publishRows() {
+    /// The server's rows, then what it has confirmed but not returned yet.
+    private var settledRows: [Expense] {
         var rows = serverRows.filter { pendingRows[$0.id] == nil }
         rows += pendingRows.values.map(\.row).sorted { $0.id < $1.id }
         rows += pendingPayments
         rows.removeAll { hiddenDeletionIds.contains($0.id) }
-        rows = queuedWrites.reduce(rows) { RecurringProjection.applying(named($1), to: $0) }
+        return rows
+    }
+
+    /// The timeline: `settledRows`, then each write still on this device, in the order it was made.
+    private func publishRows() {
+        let settled = settledRows
+        let queued = queuedWrites
+        let rows = queued.reduce(settled) { RecurringProjection.applying(named($1), to: $0) }
+        let nets = queued.isEmpty ? [:]
+            // With no rows to compare, each write says what it changes itself.
+            : hasServerRows ? LedgerMath.move(from: settled, to: rows)
+            : queued.reduce(into: [:]) { $0 = LedgerMath.adding($0, $1.nets) }
+        if nets != queuedNets { queuedNets = nets }
         guard rows != expenses else { return }
 
         let grouped = Expense.groupExpensesByDate(rows)
@@ -994,7 +1030,11 @@ final class GroupSession: ObservableObject {
             }
             needsPostWriteSettlement = true
             balancesPending = true
+            hiddenDeletionIds.subtract(removedIds)
+            let before = settledRows
             hideDeleted(removedIds)
+            // Rows that were already gone may be out of the server's figures too.
+            if outcome == .deleted { holdEstimate(LedgerMath.move(from: before, to: settledRows)) }
             publishRows()
             beginRefresh()
             return outcome

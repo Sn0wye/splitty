@@ -81,7 +81,7 @@ struct Expense: Codable, Identifiable, Equatable {
     /// When the expense happened, as the user says it did. Nullable: rows written before
     /// the column existed have no user-supplied date, so every reader falls back to
     /// `createdAt`.
-    let date: String?
+    var date: String?
     let createdAt: String
     let updatedAt: String
     let paidByUser: User

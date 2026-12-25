@@ -66,6 +66,64 @@ struct SessionRestorationTests {
         #expect(store.load() != nil)
     }
 
+    /// The API answers 401 for a revoked sign-in and for a deactivated or deleted account.
+    /// Anything else can come from a proxy, a rate limit or a deploy.
+    @Test(arguments: [400, 403, 404, 426, 429, 500, 503])
+    func anyOtherAnswerToTheProfileStaysSignedIn(_ status: Int) async {
+        let session = StubAuthenticationSource(hasValidToken: true, user: TestExpense.user(7))
+        session.failure = APIError.httpError(status, message: nil)
+        let manager = AuthenticationManager(source: session)
+
+        await manager.restoreSession()
+
+        #expect(manager.isAuthenticated)
+    }
+
+    @Test func aRejectedSessionSignsOut() async {
+        let session = StubAuthenticationSource(hasValidToken: true, user: TestExpense.user(7))
+        session.failure = APIError.httpError(401, message: nil)
+        let manager = AuthenticationManager(source: session)
+
+        await manager.restoreSession()
+
+        #expect(!manager.isAuthenticated)
+    }
+
+    // MARK: - Signed out by a lost refresh answer, with changes waiting
+
+    /// The server took the refresh token and its answer never arrived, so the next refresh is
+    /// refused. What was not sent waits for the same person.
+    @Test func unsentChangesOutliveAForcedSignOutAndAreNeverSentAsSomeoneElse() async {
+        let local = LocalStore(url: nil)
+        let api = FakeServer()
+        let credentials = InMemoryCredentialStore(
+            Credentials(accessToken: jwt(expiresIn: -3600, userId: 7), refreshToken: "refresh-1")
+        )
+        let server = StubServer { _ in (401, Data()) }
+        let manager = AuthenticationManager(source: AuthService(client: server.client(credentials: credentials)), store: local)
+        let outbox = Outbox(store: local, transport: api.transport, wait: { _ in try await Task.sleep(for: .seconds(3600)) })
+        let sessions = GroupSessionStore(outbox: outbox)
+        sessions.setSignedInUser(manager.currentUser?.id)
+        let row = TestExpense.make(id: 9, paidBy: 7, amount: 10, splitAmounts: [7: 10])
+        api.deleteAnswers = [APIError.noAuthToken]
+        outbox.enqueue(PendingWrite(id: UUID(), groupId: 1, action: .deleteExpense(base: row)))
+        await waitUntil { api.deletes.count == 1 && outbox.sendingId == nil }
+
+        await manager.restoreSession()
+        sessions.setSignedInUser(manager.currentUser?.id)
+        #expect(!manager.isAuthenticated)
+        #expect(outbox.writes.isEmpty)
+
+        sessions.setSignedInUser(8)
+        #expect(outbox.writes.isEmpty)
+        sessions.setSignedInUser(nil)
+        #expect(api.deletes.count == 1)
+
+        sessions.setSignedInUser(7)
+        await waitUntil { outbox.writes.isEmpty }
+        #expect(api.deletes == [9, 9])
+    }
+
     // MARK: - A list that loads before the server says who is signed in (ADR 0008)
 
     @Test func theSavedGroupsShowBeforeTheProfileAnswers() async {

@@ -110,6 +110,24 @@ struct APIClientRefreshTests {
         #expect(signOuts.count == 0)
     }
 
+    @Test func aRequestIsNotSentAgainAsWhoeverSignedInMeanwhile() async throws {
+        let store = InMemoryCredentialStore(
+            Credentials(accessToken: jwt(expiresIn: 600, userId: 7), refreshToken: "refresh-1")
+        )
+        let other = Credentials(accessToken: jwt(expiresIn: 900, userId: 8), refreshToken: "refresh-8")
+        let server = StubServer { request in
+            store.save(other)
+            return request.bearer == other.accessToken ? (200, json(["value": 1])) : (401, Data())
+        }
+
+        await #expect(throws: APIError.self) {
+            let _: Pong = try await server.client(credentials: store).request(endpoint: "/ping")
+        }
+
+        #expect(server.requests.count == 1)
+        #expect(store.load() == other)
+    }
+
     @Test(arguments: [RefreshFailure.offline, .serverError])
     func aRefreshThatFailsWithoutAnAnswerKeepsTheSignIn(_ failure: RefreshFailure) async throws {
         let credentials = Credentials(accessToken: jwt(expiresIn: 600), refreshToken: "refresh-1")

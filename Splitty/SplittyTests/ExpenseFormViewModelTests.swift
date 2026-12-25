@@ -22,16 +22,16 @@ struct ExpenseFormViewModelTests {
         viewModel.amount.type(digit: 9)
 
         #expect(viewModel.title == "New expense")
-        #expect(viewModel.descriptionRequiredMessage == nil)
+        #expect(viewModel.descriptionMessage == nil)
         #expect(viewModel.attemptSave() == false)
-        #expect(viewModel.descriptionRequiredMessage == "Enter what this expense was for")
+        #expect(viewModel.descriptionMessage == "Enter what this expense was for")
 
         viewModel.description = "   "
-        #expect(viewModel.descriptionRequiredMessage != nil)
+        #expect(viewModel.descriptionMessage != nil)
         #expect(viewModel.canSave == false)
 
         viewModel.description = "Taxi"
-        #expect(viewModel.descriptionRequiredMessage == nil)
+        #expect(viewModel.descriptionMessage == nil)
         #expect(viewModel.attemptSave())
     }
 

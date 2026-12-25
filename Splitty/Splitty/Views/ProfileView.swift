@@ -103,14 +103,15 @@ struct ProfileView: View {
                     .autocorrectionDisabled()
                     .focused($isNameFocused)
 
-                if !viewModel.name.isEmpty && viewModel.trimmedName.isEmpty {
-                    Text(L10n.Profile.emptyName)
+                if let message = !viewModel.name.isEmpty && viewModel.trimmedName.isEmpty
+                    ? L10n.Profile.emptyName : viewModel.nameMessage {
+                    Text(message)
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
 
                 if isNameFocused {
-                    Text("\(viewModel.nameLength)/\(ProfileViewModel.nameLimit)")
+                    Text("\(viewModel.nameLength)/\(TextLimit.profileName.count)")
                         .foregroundStyle(Color("muted-foreground"))
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .font(.footnote)
