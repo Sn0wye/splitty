@@ -57,7 +57,8 @@ public class RecurringExpense
     /// <summary>
     /// The anchor every due day is computed from, as a calendar day in
     /// <see cref="TimeZone"/>. Computing from here rather than from the last expense added
-    /// is what lets a monthly expense started on the 31st go 31 → 28 → 31.
+    /// is what lets a monthly expense started on the 31st go 31 → 28 → 31. A "this and
+    /// following" edit made from the 28 leaves it where it is for the same reason.
     /// </summary>
     public DateOnly StartDate { get; set; }
 
