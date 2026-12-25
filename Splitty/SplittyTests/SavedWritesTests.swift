@@ -59,7 +59,12 @@ struct SavedWritesTests {
             (1, .leaveGroup(name: "Trip"), .outstandingBalance),
             (1, .removeMember(member), nil),
             (nil, .editProfile(ProfileEdit(name: "Ana", photo: .set(file: "a.jpg"))), nil),
-            (nil, .editProfile(ProfileEdit(photo: .remove)), .refused(message: "No"))
+            (nil, .editProfile(ProfileEdit(photo: .remove)), .refused(message: "No")),
+            (-1_000_000, .createGroup(Group(
+                id: -1_000_000, name: "Trip", description: nil, currency: .eur, netBalanceCents: 0,
+                createdAt: "2026-12-25T08:00:00Z", members: [member], clientId: UUID()
+            )), nil),
+            (1, .deleteExpense(base: TestExpense.make(id: 1, paidBy: 1, amount: 1, splitAmounts: [1: 1])), .repeatStartsTooEarly)
         ]
         for (groupId, action, problem) in actions {
             let write = PendingWrite(id: UUID(), groupId: groupId, action: action, problem: problem)

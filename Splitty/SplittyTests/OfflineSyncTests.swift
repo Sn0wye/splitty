@@ -186,6 +186,9 @@ final class FakeServer {
     var settleAnswers: [Result<Expense, Error>] = []
     var settlementUpdateAnswers: [Result<Expense, Error>] = []
     var followingDeleteAnswers: [Error?] = []
+    /// The groups created, as asked for, with the id each was sent under.
+    var groupCreates: [(Group, UUID)] = []
+    var groupCreateAnswers: [Result<GroupMutationResponse, Error>] = []
     var groupEdits: [GroupEdit] = []
     var groupEditAnswers: [Result<GroupMutationResponse, Error>] = []
     var leaves = 0
@@ -221,6 +224,11 @@ final class FakeServer {
                 if !self.followingDeleteAnswers.isEmpty, let error = self.followingDeleteAnswers.removeFirst() { throw error }
             } },
             expenses: { _ in await MainActor.run { self.rows } },
+            createGroup: { group, clientId in try await MainActor.run {
+                self.calls.append("new group")
+                self.groupCreates.append((group, clientId))
+                return try self.groupCreateAnswers.removeFirst().get()
+            } },
             updateGroup: { _, edit in try await MainActor.run {
                 self.calls.append("group")
                 self.groupEdits.append(edit)
