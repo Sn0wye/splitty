@@ -172,6 +172,8 @@ struct QueuedPaymentEditTests {
         _ = await outbox.submit(edit(payment(), cents: 700))
 
         #expect(outbox.writes.first?.problem == .conflict(theirs: theirs))
+        // The server's figures have the 9.00 already.
+        #expect(outbox.writes.first?.nets == [1: -200, 2: 200])
     }
 
     @Test func anAmountMergesWithADateSomeoneElseChanged() async {

@@ -129,11 +129,13 @@ struct PendingWrite: Codable, Identifiable, Equatable {
     /// so anything folded into it since would be lost.
     var mayBeApplied: Bool { mayHaveLanded ?? (attempts > 0) }
 
-    /// How this write moves each member's net once the server applies it.
+    /// How this write moves each member's net once the server applies it. The server's figures
+    /// already count the newer row a conflict met, so the move starts there.
     var nets: [Int: Int] {
-        changes.reduce(into: [:]) { nets, change in
+        let newer: Expense? = if case .conflict(let theirs) = problem { theirs } else { nil }
+        return changes.reduce(into: [:]) { nets, change in
             if let after = change.after { nets = LedgerMath.adding(nets, LedgerMath.nets(of: after)) }
-            if let before = change.before {
+            if let before = change.id == newer?.id ? newer : change.before {
                 nets = LedgerMath.adding(nets, LedgerMath.nets(of: before).mapValues { -$0 })
             }
         }
