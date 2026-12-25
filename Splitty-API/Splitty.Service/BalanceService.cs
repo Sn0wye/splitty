@@ -123,13 +123,14 @@ public class BalanceService(
             settleExpense.Amount,
             settleExpense.Splits.Select(s => new SplitShape(s.Amount, s.Percentage)));
 
-        if (!await expenseRepository.CreateOnceAsync(settleExpense))
+        var created = false;
+        await groupLedger.WriteAsync(groupId, async () => created = await expenseRepository.CreateOnceAsync(settleExpense));
+
+        if (!created)
         {
             var first = await ClientWrites.ExistingAsync(readModel, groupId, clientId, ExpenseType.Payment);
             return await readModel.GetExpenseAsync(groupId, first!.Value, callerId);
         }
-
-        await groupLedger.RequestRecomputationAsync(groupId);
 
         return await readModel.GetExpenseAsync(groupId, settleExpense.Id, callerId);
     }
@@ -222,14 +223,12 @@ public class BalanceService(
 
         try
         {
-            await expenseRepository.UpdateAsync(settlement);
+            await groupLedger.WriteAsync(groupId, () => expenseRepository.UpdateAsync(settlement));
         }
         catch (ConcurrentEditException)
         {
             throw RefusalException.VersionConflict(await readModel.GetExpenseAsync(groupId, expenseId, userId));
         }
-
-        await groupLedger.RequestRecomputationAsync(groupId);
 
         return await readModel.GetExpenseAsync(groupId, expenseId, userId);
     }
@@ -238,8 +237,8 @@ public class BalanceService(
     {
         await EnsureMemberAsync(groupId, userId);
 
-        await expenseRepository.DeleteAsync(await FindSettlementAsync(groupId, expenseId));
-        await groupLedger.RequestRecomputationAsync(groupId);
+        var settlement = await FindSettlementAsync(groupId, expenseId);
+        await groupLedger.WriteAsync(groupId, () => expenseRepository.DeleteAsync(settlement));
     }
 
     /// <summary>

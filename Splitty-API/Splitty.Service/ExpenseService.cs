@@ -82,14 +82,15 @@ public class ExpenseService(
             expense.RecurringExpense = StartRecurring(expense, f, dto.TimeZone, dto.EndsOn);
         }
 
-        if (!await expenseRepository.CreateOnceAsync(expense))
+        var created = false;
+        await groupLedger.WriteAsync(expense.GroupId, async () => created = await expenseRepository.CreateOnceAsync(expense));
+
+        if (!created)
         {
             // A resend of the same create got there first; its row is the answer.
             var first = await ClientWrites.ExistingAsync(readModel, dto.GroupId, dto.ClientId, ExpenseType.Expense);
             return await readModel.GetExpenseAsync(dto.GroupId, first!.Value, userId);
         }
-
-        await groupLedger.RequestRecomputationAsync(expense.GroupId);
 
         // One sent late has repeats due already. If this fails, opening the group adds them.
         if (expense.RecurringExpense is not null)
@@ -125,10 +126,8 @@ public class ExpenseService(
         {
             // The recurring expense keeps going. Its AddedThrough is unchanged, so this
             // expense is never added again.
-            await expenseRepository.DeleteAsync(expense);
+            await groupLedger.WriteAsync(groupId, () => expenseRepository.DeleteAsync(expense));
         }
-
-        await groupLedger.RequestRecomputationAsync(groupId);
     }
 
     /// <summary>
@@ -160,7 +159,7 @@ public class ExpenseService(
 
             try
             {
-                await expenseRepository.InTransactionAsync(() => expenseRepository.SaveFollowingAsync(
+                await groupLedger.WriteAsync(expense.GroupId, () => expenseRepository.SaveFollowingAsync(
                     current is null ? later : later.Append(current), recurring));
                 return;
             }
@@ -328,8 +327,7 @@ public class ExpenseService(
             }
             else
             {
-                await expenseRepository.UpdateAsync(expense);
-                await groupLedger.RequestRecomputationAsync(expense.GroupId);
+                await groupLedger.WriteAsync(expense.GroupId, () => expenseRepository.UpdateAsync(expense));
             }
         }
         catch (ConcurrentEditException)
@@ -340,6 +338,14 @@ public class ExpenseService(
                 await readModel.GetExpenseAsync(expense.GroupId, expense.Id, userId));
         }
 
+        // The new days may already be due. Only once the edit has committed, so the two never hold
+        // recurring expenses a catch-up elsewhere waits for. If this fails, opening the group adds
+        // them.
+        if (recurringExpenseId is not null)
+        {
+            await recurringExpenseService.CatchUpAsync(expense.GroupId);
+        }
+
         return await readModel.GetExpenseAsync(expense.GroupId, expense.Id, userId);
     }
 
@@ -348,8 +354,7 @@ public class ExpenseService(
     /// the recurring expense restarts from this one and the later ones it added are rewritten
     /// onto the new days (see <see cref="RestartFrom"/>). <see cref="Repeat.Never"/> deletes
     /// the later ones and the recurring expense instead, leaving this one and the earlier ones
-    /// plain. Either way the group catches up, all in one transaction, and the recomputation
-    /// is requested once it has committed.
+    /// plain. All in one transaction; the caller catches the group up afterwards.
     /// </summary>
     private async Task UpdateFollowingAsync(
         Expense expense,
@@ -370,13 +375,8 @@ public class ExpenseService(
             ? RestartFrom(recurring, expense, originalDate, f, zone, end, added)
             : added.Where(e => e.Id != expense.Id && DateOf(e) > originalDate).ToList();
 
-        await expenseRepository.InTransactionAsync(async () =>
-        {
-            await expenseRepository.SaveFollowingAsync(removed, stopped: frequency is null ? recurring : null);
-            await recurringExpenseService.AddDueAsync(expense.GroupId);
-        });
-
-        await groupLedger.RequestRecomputationAsync(expense.GroupId);
+        await groupLedger.WriteAsync(expense.GroupId, () =>
+            expenseRepository.SaveFollowingAsync(removed, stopped: frequency is null ? recurring : null));
     }
 
     /// <summary>

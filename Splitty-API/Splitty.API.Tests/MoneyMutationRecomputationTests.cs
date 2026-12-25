@@ -1,4 +1,8 @@
+using System.Net;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Splitty.Domain.Entities;
 
 namespace Splitty.API.Tests;
 
@@ -10,6 +14,8 @@ namespace Splitty.API.Tests;
 [Collection(nameof(ApiCollection))]
 public sealed class MoneyMutationRecomputationTests(ApiFactory factory)
 {
+    private static readonly DateTimeOffset Now = new(2030, 1, 15, 12, 0, 0, TimeSpan.Zero);
+
     /// The owner pays 20 split evenly and the guest settles 4, leaving the guest owing 6.
     private async Task<(GroupFixture Group, int ExpenseId, int SettlementId)> SettledAsync()
     {
@@ -77,6 +83,73 @@ public sealed class MoneyMutationRecomputationTests(ApiFactory factory)
         Assert.Equal(10m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
     }
 
+    /// <summary>
+    /// A write and its pending flag are saved together. A host that died between them would
+    /// leave the old balances shown as current, with nothing to tell another host about it, and
+    /// a client sending the write again would only be answered with the saved row. The mark
+    /// failing stands in for the host dying at it.
+    /// </summary>
+    [Theory]
+    [InlineData("create")]
+    [InlineData("edit")]
+    [InlineData("edit following")]
+    [InlineData("delete")]
+    [InlineData("delete following")]
+    [InlineData("settle")]
+    [InlineData("edit settlement")]
+    [InlineData("delete settlement")]
+    [InlineData("open")]
+    public async Task A_write_whose_group_cannot_be_marked_is_not_saved(string write)
+    {
+        factory.Clock.Set(Now);
+        try
+        {
+            var (group, expenseId, settlementId) = await SettledAsync();
+            var recurringId = (await group.CreateRecurringAsync("weekly", Now.UtcDateTime)).GetProperty("id").GetInt32();
+            await factory.WaitForSettledAsync(group.Id);
+            var before = await ReadExpensesAsync(group);
+
+            var interceptor = new CommandInterceptor();
+            await using var host = factory.WithInterceptor(interceptor);
+            var owner = ApiClient.Create(host, group.OwnerToken);
+            // Only the open finds a repeat due.
+            host.Services.GetRequiredService<TestClock>().Set(write == "open" ? Now.AddDays(7) : Now);
+            interceptor.Before(
+                command => command.CommandText.Contains("\"BalancesPending\" = TRUE"),
+                () => throw new InvalidDataException("The host is gone."));
+            var body = new { description = "Changed", clientId = Guid.NewGuid() };
+
+            Task<HttpResponseMessage> SendAsync() => write switch
+            {
+                "create" => owner.CreateExpenseAsync(group.Id, group.RecurringBody(null, null, clientId: body.clientId)),
+                "edit" => owner.UpdateExpenseAsync(group.Id, expenseId, body),
+                "edit following" => owner.UpdateExpenseAsync(group.Id, recurringId, "following", body),
+                "delete" => owner.DeleteExpenseAsync(group.Id, expenseId),
+                "delete following" => owner.DeleteExpenseAsync(group.Id, recurringId, "following"),
+                "settle" => owner.SettleUpAsync(group.Id,
+                    new { fromUserId = group.GuestId, toUserId = group.OwnerId, amount = 1m, body.clientId }),
+                "edit settlement" => owner.UpdateSettlementAsync(group.Id, settlementId, new { amount = 3m }),
+                "delete settlement" => owner.DeleteSettlementAsync(group.Id, settlementId),
+                _ => owner.GetGroupAsync(group.Id)
+            };
+
+            Assert.Equal(HttpStatusCode.InternalServerError, (await SendAsync()).StatusCode);
+            Assert.Equal(before, await ReadExpensesAsync(group));
+
+            // So sending it again does all of it.
+            (await SendAsync()).EnsureSuccessStatusCode();
+            await host.WaitForSettledAsync(group.Id);
+            Assert.NotEqual(before, await ReadExpensesAsync(group));
+            Assert.Equal(
+                await OwedByRowsAsync(group),
+                (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
+        }
+        finally
+        {
+            factory.Clock.Reset();
+        }
+    }
+
     [Fact]
     public async Task A_settlement_over_the_cap_is_rejected_without_a_recomputation()
     {
@@ -108,6 +181,12 @@ public sealed class MoneyMutationRecomputationTests(ApiFactory factory)
         Assert.Equal(before.SimplifiedDebts, after.SimplifiedDebts);
         Assert.Equal(expensesBefore, await ReadExpensesAsync(group));
     }
+
+    /// What the guest owes by the rows alone. The owner paid for every expense here, and the guest
+    /// for every settlement.
+    private Task<decimal> OwedByRowsAsync(GroupFixture group) => factory.UseDbAsync(db => db.ExpenseSplit
+        .Where(s => s.Expense.GroupId == group.Id && s.UserId != s.Expense.PaidBy)
+        .SumAsync(s => s.Expense.Type == ExpenseType.Payment ? -Math.Abs(s.Amount) : s.Amount));
 
     private static ApiClient Guest(WebApplicationFactory<Program> host, GroupFixture group) =>
         ApiClient.Create(host, group.GuestToken);

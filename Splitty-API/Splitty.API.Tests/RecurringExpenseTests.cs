@@ -533,6 +533,35 @@ public sealed class RecurringExpenseTests : IDisposable
         Assert.Single(await group.ExpensesAsync(), e => DayOf(e) == Day(2030, 2, 12));
     }
 
+    // The open saves the first and waits for the second, which the edit holds. An edit that
+    // adds what the first is due before letting go of the second waits for the open in turn.
+    [Fact]
+    public async Task Editing_one_and_opening_the_group_with_another_due_never_wait_for_each_other()
+    {
+        var group = await GroupFixture.CreateAsync(_factory);
+        await group.CreateRecurringAsync("weekly", Now.UtcDateTime);
+        var edited = Id(await group.CreateRecurringAsync("weekly", Now.UtcDateTime));
+
+        Task<HttpResponseMessage>? open = null;
+        var response = await WhileAsync(group, ReadsDue,
+            async guest =>
+            {
+                open = guest.GetGroupAsync(group.Id);
+                await WorkerHarness.WaitUntilAsync(
+                    async () => open.IsCompleted || await _factory.UseDbAsync(db => db.Database.SqlQuery<bool>(
+                        $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted) AS \"Value\"").SingleAsync()),
+                    "the open to finish or wait for the edit");
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            },
+            owner => owner.UpdateExpenseAsync(group.Id, edited, "following", new { description = "Insurance" }));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await open!).StatusCode);
+        // The first day and the four weeks since, once each.
+        Assert.Equal(5, (await group.ExpensesAsync()).Count(e => e.GetProperty("description").GetString() == "Rent"));
+        Assert.Equal(5, (await group.ExpensesAsync()).Count(e => e.GetProperty("description").GetString() == "Insurance"));
+    }
+
     // Opening the group while something else happens to what is due.
 
     [Fact]
@@ -592,6 +621,7 @@ public sealed class RecurringExpenseTests : IDisposable
     // Statements a test runs another member's request just before.
     private const string ReadsRecurring = "FROM \"RecurringExpense\"";
     private const string ReadsAdded = "\"RecurringExpenseId\" = @";
+    private const string ReadsDue = "WHERE r.\"GroupId\" = @";
     private const string AddsAnExpense = "INSERT INTO \"Expense\" (";
 
     /// <summary>

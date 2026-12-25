@@ -24,6 +24,19 @@ internal sealed class LedgerRepository(ApplicationDbContext context) : ILedgerRe
         return generations.Count == 0 ? null : generations[0];
     }
 
+    public async Task<int?> WriteAndMarkPendingAsync(int groupId, Func<Task> write, CancellationToken cancellationToken)
+    {
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+
+        await write();
+        // Last, so the group's row is locked only until the commit.
+        var generation = await MarkPendingAsync(groupId, cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+
+        return generation;
+    }
+
     public Task<int?> GetPendingGenerationAsync(int groupId, CancellationToken cancellationToken) =>
         context.Group
             .Where(g => g.Id == groupId)

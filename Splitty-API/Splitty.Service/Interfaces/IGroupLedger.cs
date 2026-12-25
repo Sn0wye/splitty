@@ -8,8 +8,18 @@ namespace Splitty.Service.Interfaces;
 public interface IGroupLedger
 {
     /// <summary>
-    /// Marks the group pending and queues its recomputation, in that order. Every money write
-    /// calls this after it saves; a rejected write calls nothing.
+    /// Runs <paramref name="write"/>, a save of the group's money rows, and requests the
+    /// recomputation it needs. Every money write goes through here. The rows and the pending
+    /// flag commit together, so no host can die leaving old balances shown as current; the
+    /// message is queued after the commit, because the worker would skip one whose generation it
+    /// cannot see yet. A <paramref name="write"/> that throws saves and requests nothing; one that
+    /// returns without saving costs a replay that changes nothing.
+    /// </summary>
+    Task WriteAsync(int groupId, Func<Task> write, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Marks the group pending and queues its recomputation, in that order, for a caller that
+    /// changed no money rows.
     /// </summary>
     Task RequestRecomputationAsync(int groupId, CancellationToken cancellationToken = default);
 

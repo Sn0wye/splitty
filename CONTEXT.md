@@ -135,7 +135,7 @@ resent with the same `opId` answers with the row instead of a conflict with itse
 may also send the group `currency` it believed in, refused with `409 currency_changed` when
 the group has since been relabelled (ADR 0007). A delete never sends a version: **a delete
 wins over any edit**, and an edit of a deleted row is a `404`. All of it lives on the row, in
-the save that writes it, never in an outer transaction: see
+the save that writes it, never in a table of its own: see
 `docs/adr/0008-offline-writes.md`.
 
 `Group` has a `ClientId` too, unique per creator, so a group create may be resent the same way.
@@ -306,19 +306,21 @@ the pending flag, **all in one transaction**. It's idempotent by construction; a
 that throws leaves the group pending with nothing written, and is retried.
 
 It runs asynchronously. Money writes request a recomputation instead of performing one, and
-the request belongs to the write itself: `ExpenseService` (create, update, delete) and
-`BalanceService` (settle, edit and delete a settlement) request after each successful save,
-so a controller or any other caller cannot persist money and forget the recomputation. A
-rejected write requests nothing. The summary-refresh route and the seeder request through
-the same call:
+the request belongs to the write itself: `ExpenseService` (create, update, delete),
+`BalanceService` (settle, edit and delete a settlement) and recurring expense catch-up hand
+their save to the ledger, so a controller or any other caller cannot persist money and forget
+the recomputation. A rejected write requests nothing:
 
 ```csharp
-await groupLedger.RequestRecomputationAsync(groupId);
+await groupLedger.WriteAsync(groupId, () => expenseRepository.UpdateAsync(expense));
 ```
 
-It marks the group pending, bumping `Group.BalancesPendingGeneration` in the same
-statement, and then queues a message carrying the new generation — in that order, since
-queueing first lets the worker clear a flag the caller has not set yet. The queue is an
+It runs the save, then marks the group pending, bumping `Group.BalancesPendingGeneration` in the
+same statement, and commits both together. So a host that dies at any point leaves either
+nothing, or a pending group that another host picks up. Only then does it queue a message
+carrying the new generation, since the worker would skip a generation it cannot see yet. The
+summary-refresh route and the seeder change no rows through it, so they call
+`RequestRecomputationAsync`, which marks and queues without a save. The queue is an
 unbounded single-reader channel; `TransactionBackgroundService` is a thin loop that hands
 each message to the ledger in a fresh scope, logs a failure without stopping, and signals
 every message it read, skipped ones included.

@@ -30,6 +30,13 @@ them saves nothing:
 
 They read the recurring expense before its expenses, so one added in between is noticed.
 
+A "this and following" edit or stop also catches the group up, because the new days may already
+be due. It does so after its own save has committed. A catch-up saves every recurring expense of
+the group with something due, always in the same order, while the edit has already saved one of
+them. In one transaction, an edit of the second and a catch-up elsewhere that had saved the first
+waited for each other, and Postgres ended one of them. If the catch-up fails, the edit stands and
+the next `GET group` adds what is due.
+
 ## Considered Options
 
 - **Timer (Splitwise).** A scheduled job adds repeats as they come due. Rejected: no scheduler
