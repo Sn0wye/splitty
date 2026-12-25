@@ -33,9 +33,18 @@ public class RecurringExpenseRepository(ApplicationDbContext context) : IRecurri
         }
     }
 
-    public Task DeleteForMemberAsync(int groupId, int userId) =>
-        context.RecurringExpense
-            .Where(r => r.GroupId == groupId
-                && (r.PaidBy == userId || r.Splits.Any(s => s.UserId == userId)))
-            .ExecuteDeleteAsync();
+    public async Task<int> DeleteForMemberAsync(int groupId, int userId)
+    {
+        try
+        {
+            return await context.RecurringExpense
+                .Where(r => r.GroupId == groupId
+                    && (r.PaidBy == userId || r.Splits.Any(s => s.UserId == userId)))
+                .ExecuteDeleteAsync();
+        }
+        catch (Exception ex) when (ex.IsLostRace())
+        {
+            throw new ConcurrentEditException(ex);
+        }
+    }
 }

@@ -11,7 +11,12 @@ public class RecurringExpenseService(
     TimeProvider timeProvider
 ) : IRecurringExpenseService
 {
-    public async Task<bool> CatchUpAsync(int groupId)
+    // Another member's open added these first, or an edit or delete changed what is due. What is
+    // still due now is added on the next attempt, often nothing.
+    public Task<bool> CatchUpAsync(int groupId) => UntilItWinsAsync(() => AddDueOnceAsync(groupId));
+
+    /// Each lost race means another write got through, so this ends once they stop.
+    private static async Task<T> UntilItWinsAsync<T>(Func<Task<T>> write)
     {
         const int maxAttempts = 10;
 
@@ -19,11 +24,8 @@ public class RecurringExpenseService(
         {
             try
             {
-                return await AddDueOnceAsync(groupId);
+                return await write();
             }
-            // Another member's open added these first, or an edit or delete changed what is
-            // due. What is still due now is added on the next attempt, often nothing. Each
-            // failure means another write got through, so this ends once they stop.
             catch (ConcurrentEditException) when (attempt < maxAttempts)
             {
             }
@@ -61,7 +63,7 @@ public class RecurringExpenseService(
     }
 
     public Task EndForMemberAsync(int groupId, int userId) =>
-        recurringExpenseRepository.DeleteForMemberAsync(groupId, userId);
+        UntilItWinsAsync(() => recurringExpenseRepository.DeleteForMemberAsync(groupId, userId));
 }
 
 /// <summary>

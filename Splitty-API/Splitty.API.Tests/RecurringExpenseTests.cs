@@ -542,6 +542,29 @@ public sealed class RecurringExpenseTests : IDisposable
         return Id(error.GetProperty("expense"));
     }
 
+    [Fact]
+    public async Task Removing_a_member_whose_recurring_expense_is_being_deleted_is_done_again_after_a_deadlock()
+    {
+        var group = await WeeklyThroughAsync(Now);
+        (await group.Guest.SettleUpAsync(group.Id, new { withUserId = group.OwnerId, amount = 10m })).EnsureSuccessStatusCode();
+        await _factory.WaitForSettledAsync(group.Id);
+        var interceptor = new CommandInterceptor();
+        using var host = _factory.WithInterceptor(interceptor);
+        host.Services.GetRequiredService<TestClock>().Set(Now);
+        var ended = false;
+        interceptor.Before(command => command.CommandText.Contains("DELETE FROM \"RecurringExpense\""), () =>
+        {
+            ended = true;
+            throw new PostgresException("deadlock detected", "ERROR", "ERROR", PostgresErrorCodes.DeadlockDetected);
+        });
+
+        var removed = await ApiClient.Create(host, group.OwnerToken).RemoveMemberAsync(group.Id, group.GuestId);
+
+        Assert.True(ended);
+        Assert.Equal(HttpStatusCode.NoContent, removed.StatusCode);
+        Assert.False(await _factory.UseDbAsync(db => db.RecurringExpense.AnyAsync(r => r.GroupId == group.Id)));
+    }
+
     private async Task OnlyTheFirstIsLeftAsync(GroupFixture group)
     {
         await group.OpenAsync();
