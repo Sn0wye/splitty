@@ -38,6 +38,12 @@ deleting and adding them again. Each keeps its place, so the nth repeat after th
 expense stays the nth, and one deleted on its own stays deleted. A place whose new day is not
 due yet is dropped, because nothing is added before it is due.
 
+The edited expense's day becomes the new start, with one exception. A monthly expense from the
+31st falls on 30 September, and a yearly one from 29 February on 28 February. That is the month's
+doing, not the member's, so an edit from there that changes neither the date nor the frequency
+leaves the start where it was, and October goes back to the 31st. A date the member picks always
+becomes the start, and a new frequency counts from the day the edited expense is on.
+
 A recurring expense with an end adds no day after it, and a following edit drops a place
 after the end the same way. When it has added its last due day it is finished, not deleted:
 its installments are numbered by counting the rows linked to it, so the row must stay.

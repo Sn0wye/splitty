@@ -13,6 +13,10 @@ public interface IExpenseRepository
     Task<bool> CreateOnceAsync(Expense expense);
     Task<List<Expense>> CreateExpenses(List<Expense> expenses);
     Task<Expense?> GetForUpdateAsync(int id);
+
+    /// Every expense <paramref name="recurringExpenseId"/> added, tracked, with their splits.
+    Task<List<Expense>> GetAddedAsync(int recurringExpenseId);
+
     /// Throws <see cref="ConcurrentEditException"/> when the row's version moved since it was read.
     Task<Expense> UpdateAsync(Expense expense);
 

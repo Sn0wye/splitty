@@ -54,6 +54,12 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
             .FirstOrDefaultAsync(e => e.Id == id);
     }
 
+    public Task<List<Expense>> GetAddedAsync(int recurringExpenseId) =>
+        context.Expense
+            .Include(e => e.Splits)
+            .Where(e => e.RecurringExpenseId == recurringExpenseId)
+            .ToListAsync();
+
     public async Task<Expense> UpdateAsync(Expense expense)
     {
         context.Expense.Update(expense);
