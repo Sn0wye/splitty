@@ -42,6 +42,26 @@ public sealed class TextLimitTests : IDisposable
         Assert.Empty((await client.ReadJsonAsync(await client.Http.GetAsync("/group"))).EnumerateArray());
     }
 
+    /// The refused send leaves its client id free, so the member's fixed one is stored.
+    [Theory]
+    [InlineData(101, 1, "Group name cannot exceed 100 characters.")]
+    [InlineData(1, 501, "Group description cannot exceed 500 characters.")]
+    public async Task A_group_made_offline_with_text_too_long_is_refused(int name, int description, string message)
+    {
+        var client = await SignedInAsync();
+        var clientId = Guid.NewGuid();
+
+        var response = await client.CreateGroupAsync(
+            new { name = Emoji(name), description = Emoji(description), clientId });
+        await AssertRefusedAsync(response, message);
+        await client.ReadJsonAsync(await client.CreateGroupAsync(
+            new { name = Emoji(100), description = Emoji(500), clientId }));
+
+        var stored = Assert.Single(
+            (await client.ReadJsonAsync(await client.Http.GetAsync("/group"))).EnumerateArray());
+        Assert.Equal(Emoji(100), stored.GetProperty("name").GetString());
+    }
+
     [Fact]
     public async Task A_new_group_with_text_at_the_limit_is_stored_whole()
     {
@@ -106,6 +126,24 @@ public sealed class TextLimitTests : IDisposable
         await AssertRefusedAsync(response, "Description cannot exceed 500 characters.");
         Assert.Empty(await group.ExpensesAsync());
         Assert.Equal(0, await _factory.UseDbAsync(db => db.RecurringExpense.CountAsync(r => r.GroupId == group.Id)));
+    }
+
+    /// One made offline and sent late also adds the repeats due since, which copy its text.
+    [Fact]
+    public async Task A_late_repeating_expense_is_held_to_the_same_limit()
+    {
+        var group = await GroupFixture.CreateAsync(_factory);
+        var clientId = Guid.NewGuid();
+        var start = Now.AddDays(-7).UtcDateTime;
+
+        var response = await group.Owner.CreateExpenseAsync(group.Id,
+            ExpenseBody(group, Emoji(501), "weekly", start, clientId));
+        await AssertRefusedAsync(response, "Description cannot exceed 500 characters.");
+        Assert.Empty(await group.ExpensesAsync());
+
+        (await group.Owner.CreateExpenseAsync(group.Id, ExpenseBody(group, Emoji(500), "weekly", start, clientId)))
+            .EnsureSuccessStatusCode();
+        Assert.Equal([Emoji(500), Emoji(500)], await DescriptionsAsync(group));
     }
 
     [Theory]
@@ -205,7 +243,12 @@ public sealed class TextLimitTests : IDisposable
     private async Task<ApiClient> SignedInAsync() =>
         ApiClient.Create(_factory, (await ApiClient.Create(_factory).SignInAsync()).Token);
 
-    private static object ExpenseBody(GroupFixture group, string description, string? repeat) => new
+    private static object ExpenseBody(
+        GroupFixture group,
+        string description,
+        string? repeat,
+        DateTime? date = null,
+        Guid? clientId = null) => new
     {
         paidBy = group.OwnerId,
         amount = 10m,
@@ -213,6 +256,8 @@ public sealed class TextLimitTests : IDisposable
         splitMode = "equal",
         repeat,
         timeZone = "UTC",
+        date,
+        clientId,
         splits = new[] { new { userId = group.OwnerId, amount = 10m } }
     };
 
