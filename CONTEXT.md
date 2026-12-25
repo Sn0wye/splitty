@@ -392,6 +392,7 @@ API exchanges it at oauth2.googleapis.com/token with the *Web* client id + secre
   → upserts User + OAuthAccount
   → starts a refresh token family
   → 200 { token, refreshToken, user }
+    or 401 when Google refuses the code, 503 when Google fails or cannot be reached
 
 POST /auth/refresh { refreshToken }
   → revokes the presented row, inserts its replacement in the same family

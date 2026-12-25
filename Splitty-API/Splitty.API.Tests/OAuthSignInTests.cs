@@ -1,9 +1,15 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Splitty.Infrastructure;
+using Splitty.Service;
+using Splitty.Service.Interfaces;
 
 namespace Splitty.API.Tests;
 
@@ -77,6 +83,71 @@ public sealed class OAuthSignInTests
             .SignInResponseAsync(FakeGoogleTokenExchanger.RejectedCode);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    /// The app tells the member Google turned them down on a 401, so an outage must not be one.
+    [Theory]
+    [InlineData("500")]
+    [InlineData("503")]
+    [InlineData("429")]
+    [InlineData("unreachable")]
+    [InlineData("timeout")]
+    public async Task Google_failing_is_a_503_and_logged(string failure)
+    {
+        var logs = new CapturingLoggerProvider();
+        await using var host = WithGoogle(_ => failure switch
+        {
+            "unreachable" => throw new HttpRequestException("Connection refused"),
+            // What HttpClient throws when its own timeout runs out.
+            "timeout" => throw new TaskCanceledException("Timed out", new TimeoutException()),
+            _ => new HttpResponseMessage((HttpStatusCode)int.Parse(failure))
+        }, logs);
+
+        var response = await ApiClient.Create(host).SignInResponseAsync("one-time-code");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("The service is temporarily unavailable. Try again later.",
+            (await ErrorResponseAssertions.ReadErrorAsync(response)).Message);
+        Assert.Single(logs.Errors, entry => entry.StartsWith("Unhandled exception on", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""")]
+    [InlineData(HttpStatusCode.OK, "{}")]
+    [InlineData(HttpStatusCode.OK, """{"id_token":"not-a-token"}""")]
+    public async Task Google_refusing_the_code_is_a_401(HttpStatusCode status, string body)
+    {
+        await using var host = WithGoogle(_ => new HttpResponseMessage(status)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json")
+        });
+
+        var response = await ApiClient.Create(host).SignInResponseAsync("one-time-code");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal("Google sign-in failed.", (await ErrorResponseAssertions.ReadErrorAsync(response)).Message);
+    }
+
+    /// The real exchanger, with <paramref name="answer"/> in Google's place.
+    private WebApplicationFactory<Program> WithGoogle(
+        Func<HttpRequestMessage, HttpResponseMessage> answer,
+        CapturingLoggerProvider? logs = null) =>
+        _factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.AddScoped<IGoogleTokenExchanger, GoogleTokenExchanger>();
+            services.AddHttpClient(nameof(GoogleTokenExchanger))
+                .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(answer));
+            if (logs is not null) services.AddSingleton<ILoggerProvider>(logs);
+        }));
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            return answer(request);
+        }
     }
 
     /// Google supplies both, so the person signing up could not fix either. The name counts

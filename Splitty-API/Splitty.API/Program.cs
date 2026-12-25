@@ -254,7 +254,9 @@ builder.Services.AddScoped<IRecurringExpenseService, RecurringExpenseService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IJwtTokenIssuer, JwtTokenIssuer>();
 builder.Services.AddScoped<IGoogleTokenExchanger, GoogleTokenExchanger>();
-builder.Services.AddHttpClient(nameof(GoogleTokenExchanger));
+// The app waits 60 seconds for an answer and the default here is 100, so without this a Google
+// that never answers would never become a 503.
+builder.Services.AddHttpClient(nameof(GoogleTokenExchanger), http => http.Timeout = TimeSpan.FromSeconds(15));
 builder.Services.AddSingleton(services => new Lazy<IAmazonS3>(() =>
     R2AvatarStorage.CreateClient(services.GetRequiredService<IOptions<R2Options>>().Value)));
 builder.Services.AddScoped<IAvatarStorage, R2AvatarStorage>();
