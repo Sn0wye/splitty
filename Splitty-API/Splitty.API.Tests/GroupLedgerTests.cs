@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Diagnostics;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Splitty.Domain.Entities;
@@ -185,6 +187,57 @@ public sealed class GroupLedgerTests(ApiFactory factory)
 
         Assert.Equal(2, await factory.UseDbAsync(db => db.Balance.CountAsync(b => b.GroupId == group.Id)));
         Assert.Equal(owed, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
+    }
+
+    // A host that stops takes its queue and its retries with it.
+
+    /// <summary>
+    /// The second host is already running when the write lands on the first, so its startup
+    /// recovery cannot have seen the group.
+    /// </summary>
+    [Fact]
+    public async Task A_group_left_pending_by_a_host_that_stopped_is_replayed_by_another()
+    {
+        var group = await SettledGroupAsync();
+        await using var running = factory.WithFastTimers();
+        using var _ = running.CreateClient();
+
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using (var stopping = factory.WithReplay((groupId, replay) =>
+                     {
+                         if (groupId != group.Id) return replay();
+                         failed.TrySetResult();
+                         return Task.FromException(new InvalidOperationException("stopping"));
+                     }))
+        {
+            (await ApiClient.Create(stopping, group.OwnerToken).CreateExpenseAsync(group.Id, Dinner(group))).EnsureSuccessStatusCode();
+            await failed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+
+        await factory.WaitForSettledAsync(group.Id);
+
+        Assert.Equal(20m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
+    }
+
+    /// A request this host already holds, waiting for its retry, is not queued a second time.
+    [Fact]
+    public async Task A_failing_group_still_waits_for_its_retry()
+    {
+        var group = await SettledGroupAsync();
+        var replays = new ConcurrentQueue<long>();
+        await using var host = factory.WithReplay((groupId, replay) =>
+        {
+            if (groupId != group.Id) return replay();
+            replays.Enqueue(Stopwatch.GetTimestamp());
+            return replays.Count == 1 ? Task.FromException(new InvalidOperationException("recompute failed")) : replay();
+        }).WithFastTimers();
+
+        (await ApiClient.Create(host, group.OwnerToken).CreateExpenseAsync(group.Id, Dinner(group))).EnsureSuccessStatusCode();
+        await host.WaitForSettledAsync(group.Id);
+
+        Assert.Equal(2, replays.Count);
+        // The first retry comes after a second, and many looks for pending groups fit in one.
+        Assert.True(Stopwatch.GetElapsedTime(replays.First(), replays.Last()) > TimeSpan.FromSeconds(0.9));
     }
 
     /// The guest pays 20 split evenly, which evens out what they owed.

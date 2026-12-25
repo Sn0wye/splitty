@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Splitty.Repository;
 using Splitty.Repository.Interfaces;
 using Splitty.Service.Interfaces;
@@ -27,7 +29,9 @@ namespace Splitty.Service;
 /// <item>A message that fails is queued again after a delay that doubles from one second up to
 /// five minutes, until it succeeds or a newer write supersedes it. The worker serves other
 /// groups meanwhile.</item>
-/// <item>Groups still pending when the API stopped are re-requested on start.</item>
+/// <item>The queue and the retries end with their host. Groups pending when a host starts are
+/// re-requested then, and every running host queues a group that stays pending without one of
+/// its own messages, which another host left behind.</item>
 /// </list>
 ///
 /// The replay is internal to this assembly and reached only through here, which is what keeps
@@ -47,7 +51,7 @@ internal sealed class GroupLedger(
         // A deleted group has nothing left to derive.
         if (generation is null) return;
 
-        await queue.Writer.WriteAsync(new LedgerRequest(groupId, generation.Value), cancellationToken);
+        queue.Add(new LedgerRequest(groupId, generation.Value));
     }
 
     public async Task<LedgerRead<T>> ReadAsync<T>(
@@ -98,7 +102,7 @@ internal sealed class GroupLedger(
     // retry like any other message, so a group never has more than one that will replay.
     private void RetryLater(LedgerRequest request) =>
         _ = Task.Delay(RetryDelay(request.Failures))
-            .ContinueWith(_ => queue.Writer.TryWrite(request), TaskScheduler.Default);
+            .ContinueWith(_ => queue.Add(request), TaskScheduler.Default);
 
     internal static TimeSpan RetryDelay(int failures) =>
         TimeSpan.FromSeconds(Math.Min(Math.Pow(2, failures - 1), 300));
@@ -106,14 +110,36 @@ internal sealed class GroupLedger(
     /// <summary>Re-requests every group left pending, by a stop mid-replay or a migration backfill.</summary>
     public async Task RequeuePendingAsync(CancellationToken cancellationToken)
     {
-        foreach (var groupId in await ledgerRepository.GetPendingGroupIdsAsync(cancellationToken))
+        foreach (var groupId in (await ledgerRepository.GetPendingGenerationsAsync(cancellationToken)).Keys)
             await RequestRecomputationAsync(groupId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Queues every group still at the pending generation it had in <paramref name="before"/>,
+    /// the last answer of this method, unless this host has queued that one already and is
+    /// working on it or waiting to retry it. Marks nothing: if the host that has the message is
+    /// only slow, its message stays good, and the replay's lock keeps the two apart. Returns
+    /// the groups pending now.
+    /// </summary>
+    public async Task<Dictionary<int, int>> RequeueLeftBehindAsync(
+        Dictionary<int, int> before,
+        CancellationToken cancellationToken)
+    {
+        var pending = await ledgerRepository.GetPendingGenerationsAsync(cancellationToken);
+
+        foreach (var (groupId, generation) in pending)
+        {
+            if (before.TryGetValue(groupId, out var last) && last == generation && !queue.HasHad(groupId, generation))
+                queue.Add(new LedgerRequest(groupId, generation));
+        }
+
+        return pending;
     }
 }
 
 /// <summary>
-/// Requests queued for the worker. The writer stays in this assembly; the worker gets only
-/// the reader.
+/// Requests queued for the worker. Only this assembly can add one; the worker gets only the
+/// reader.
 /// </summary>
 internal sealed class LedgerQueue
 {
@@ -124,29 +150,71 @@ internal sealed class LedgerQueue
             AllowSynchronousContinuations = false
         });
 
+    // The newest generation queued for each group. A message is only done with once it succeeds
+    // or is superseded, so this host still answers for the one here while the group is at it.
+    private readonly ConcurrentDictionary<int, int> _newest = new();
+
     public ChannelReader<LedgerRequest> Reader => _channel.Reader;
-    public ChannelWriter<LedgerRequest> Writer => _channel.Writer;
+
+    public void Add(LedgerRequest request)
+    {
+        _newest.AddOrUpdate(request.GroupId, request.Generation, (_, newest) => Math.Max(newest, request.Generation));
+        // Unbounded and never completed, so this always succeeds.
+        _channel.Writer.TryWrite(request);
+    }
+
+    public bool HasHad(int groupId, int generation) =>
+        _newest.TryGetValue(groupId, out var newest) && newest >= generation;
 }
 
 /// <summary>
-/// The ledger's hosted start. It runs after migrations, which are applied before the host
-/// starts, so backfilled pending flags are picked up too.
+/// Requests the groups nobody else will. On start, every pending one: this runs after
+/// migrations, which are applied before the host starts, so backfilled flags are picked up
+/// too. Then, while the host runs, the ones another host left behind when it stopped.
 /// </summary>
-internal sealed class GroupLedgerRecovery(IServiceScopeFactory serviceScopeFactory) : IHostedService
+internal sealed class GroupLedgerRecovery(
+    IServiceScopeFactory serviceScopeFactory,
+    TimeProvider timeProvider,
+    ILogger<GroupLedgerRecovery> logger
+) : BackgroundService
 {
-    public async Task StartAsync(CancellationToken cancellationToken)
+    /// A group left behind is replayed at the second look that finds it, so within a minute.
+    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
+
+    public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        using var scope = serviceScopeFactory.CreateScope();
-        await scope.ServiceProvider.GetRequiredService<GroupLedger>().RequeuePendingAsync(cancellationToken);
+        using (var scope = serviceScopeFactory.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<GroupLedger>().RequeuePendingAsync(cancellationToken);
+
+        await base.StartAsync(cancellationToken);
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(Interval, timeProvider);
+        Dictionary<int, int> pending = [];
+
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            try
+            {
+                using var scope = serviceScopeFactory.CreateScope();
+                pending = await scope.ServiceProvider.GetRequiredService<GroupLedger>()
+                    .RequeueLeftBehindAsync(pending, stoppingToken);
+            }
+            // An exception that leaves here would stop the host.
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Failed to look for groups left pending");
+            }
+        }
+    }
 }
 
 public static class GroupLedgerServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers the ledger, its repository, its queue and its startup recovery. They are
+    /// Registers the ledger, its repository, its queue and its recovery. They are
     /// internal, so <c>Program.cs</c> cannot name them. The worker that drains the
     /// queue reads <see cref="ChannelReader{T}"/> of <see cref="LedgerRequest"/>.
     /// </summary>
