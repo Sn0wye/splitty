@@ -66,8 +66,8 @@ final class TokenRefresher: Sendable {
 
     /// Trades the refresh token for a new pair, unless another request already traded the
     /// one `stale` came from. Callers that arrive mid-refresh wait for that refresh instead
-    /// of starting their own: two refreshes with the same token look like reuse to the
-    /// server, which then revokes the whole sign-in.
+    /// of starting their own: a refresh token is good for one new pair, and what a second use
+    /// of it gets is the server's choice, up to revoking the whole sign-in.
     func refreshedAccessToken(replacing stale: String) async throws -> String {
         try await refreshGate.run { [self] in
             guard let stored = credentials.load() else {
@@ -75,6 +75,8 @@ final class TokenRefresher: Sendable {
             }
 
             if stored.accessToken != stale {
+                // Someone else signed in while the request was out. It is not theirs to send.
+                guard stored.isSameUser(asAccessToken: stale) else { throw APIError.noAuthToken }
                 return stored.accessToken
             }
 
