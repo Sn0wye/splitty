@@ -99,7 +99,7 @@ public class GroupService(
 
         var membership = await groupMembershipRepository.GetGroupMembershipByUserIdAndGroupId(targetUserId, groupId);
 
-        if (membership is null) return MembershipRemovalStatus.TargetNotAMember;
+        if (membership is null) return AlreadyOut();
 
         // A repeat that came due counts before anyone leaves, and makes the group pending,
         // which the check below then refuses until the replay has seen it.
@@ -115,7 +115,7 @@ public class GroupService(
         // Catch-up copies splits without checking membership, so nothing may keep billing
         // someone who is no longer in the group.
         await recurringExpenseService.EndForMemberAsync(groupId, targetUserId);
-        await groupMembershipRepository.DeleteAsync(membership);
+        if (!await groupMembershipRepository.DeleteAsync(membership)) return AlreadyOut();
 
         if (await groupMembershipRepository.CountByGroupIdAsync(groupId) == 0)
         {
@@ -123,6 +123,12 @@ public class GroupService(
         }
 
         return MembershipRemovalStatus.Success;
+
+        // Another request took them out since the first check. The answer is the one this would
+        // get if it were sent now.
+        MembershipRemovalStatus AlreadyOut() => actorId == targetUserId
+            ? MembershipRemovalStatus.NotAMember
+            : MembershipRemovalStatus.TargetNotAMember;
     }
 
     public Task<bool> IsMemberAsync(int groupId, int userId) =>
