@@ -70,6 +70,7 @@ final class AppState: ObservableObject {
     @Published private(set) var exitedGroupId: Int?
     let groupSessions: GroupSessionStore
     private var sessionChanges: AnyCancellable?
+    private var confirmedLeaves: AnyCancellable?
 
     var signedInUserId: Int? { groupSessions.signedInUserId }
     var currentGroupId: Int? { groupSessions.currentGroupId }
@@ -78,6 +79,12 @@ final class AppState: ObservableObject {
         self.groupSessions = groupSessions ?? GroupSessionStore(outbox: .shared)
         sessionChanges = self.groupSessions.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        // A leave sent from Unsent changes, or on its own later, can land while the group is open.
+        confirmedLeaves = self.groupSessions.outbox?.events.sink { [weak self] event in
+            guard let self, case .confirmed(let write, _) = event, write.isLeave,
+                  let id = write.groupId, groupsPath.contains(id) else { return }
+            exitGroup(id)
         }
     }
 

@@ -134,6 +134,12 @@ struct GroupsView: View {
                     Task { await reloadGroups() }
                 }
             }
+            // Everything made here has landed, so the server's figures are the ones to show.
+            .onChange(of: appState.groupSessions.outbox?.writes.isEmpty) { _, isEmpty in
+                if isEmpty == true && !isReview {
+                    Task { await reloadGroups() }
+                }
+            }
             .onChange(of: appState.selectedTab) { _, newTab in
                 if newTab == .groups && appState.groupsPath.isEmpty && !isReview {
                     Task { await reloadGroups() }

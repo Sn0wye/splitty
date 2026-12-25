@@ -303,6 +303,19 @@ struct OfflineGroupTests {
         #expect(outbox.cache?.snapshot(groupId: 1) == nil)
     }
 
+    @Test func aLeaveThatLandsWhileTheGroupIsOpenClosesIt() async {
+        let outbox = outbox()
+        let state = AppState(groupSessions: GroupSessionStore(
+            defaults: UserDefaults(suiteName: UUID().uuidString)!, dataSource: { .unreachable }, outbox: outbox
+        ))
+        state.openGroup(1, seed: group)
+
+        _ = await outbox.submit(leave())
+
+        #expect(state.groupsPath.isEmpty)
+        #expect(state.exitedGroupId == 1)
+    }
+
     @Test func theGroupsListFollowsTheQueue() async {
         let outbox = outbox()
         let other = Group(id: 2, name: "Home", description: nil, netBalanceCents: 500, createdAt: "2026-01-01T12:00:00Z", members: [])
