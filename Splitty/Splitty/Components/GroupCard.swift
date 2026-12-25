@@ -79,7 +79,7 @@ struct GroupCard: View {
     }
 
     private func avatarURL(for member: GroupMember) -> URL? {
-        MemberDisplay(member).resolved(currentUser: authManager.currentUser).avatarURL
+        MemberDisplay(member).resolved(currentUser: authManager.profile).avatarURL
     }
 }
 

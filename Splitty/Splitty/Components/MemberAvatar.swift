@@ -34,6 +34,6 @@ struct MemberAvatar: View {
     }
 
     private var resolvedDisplay: MemberDisplay {
-        display.resolved(currentUser: authManager.currentUser)
+        display.resolved(currentUser: authManager.profile)
     }
 }

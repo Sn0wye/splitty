@@ -57,14 +57,18 @@ func json(_ object: Any) -> Data {
     try! JSONSerialization.data(withJSONObject: object)
 }
 
-/// A JWT whose payload carries only `exp` and a nonce. Nothing on the client checks the
-/// signature, so the third segment is filler.
-func jwt(expiresIn interval: TimeInterval) -> String {
-    let payload = json([
+/// A JWT whose payload carries only `exp`, a nonce and, when given, who it was issued to.
+/// Nothing on the client checks the signature, so the third segment is filler.
+func jwt(expiresIn interval: TimeInterval, userId: Int? = nil) -> String {
+    var claims: [String: Any] = [
         "exp": Date().addingTimeInterval(interval).timeIntervalSince1970,
         "jti": UUID().uuidString
-    ])
-    let encoded = payload.base64EncodedString()
+    ]
+    if let userId {
+        claims["nameid"] = String(userId)
+        claims["unique_name"] = "Token \(userId)"
+    }
+    let encoded = json(claims).base64EncodedString()
         .replacingOccurrences(of: "+", with: "-")
         .replacingOccurrences(of: "/", with: "_")
         .replacingOccurrences(of: "=", with: "")
