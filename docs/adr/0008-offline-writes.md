@@ -119,8 +119,34 @@ own. The rules:
   removal says the member removing has lost access, which is a real refusal.
 - **A new photo is a file beside the store** until the server has it. The upload URL expires,
   so it is asked for at each send. The name and the photo are one write, sent whole each time.
-- A membership or profile write that fails on its own waits on its own timer and does not hold
-  up the rest of the queue.
+
+**One failing write does not hold up the others.** What a failed send means decides who waits:
+
+- No answer at all means the network is down, so the whole queue pauses. A write the server
+  answers with a 5xx waits on its own timer, with the rest of its group behind it, while the
+  other groups go on. A second write failing in a row means an outage, and the queue pauses as a
+  whole, so an outage gets one request per pause and not one per write.
+- The delays are 2, 5, 15, 30, 60 and then 300 seconds. They start over when any write gets an
+  answer, the network comes back, the app returns to the foreground or the member pulls to
+  refresh.
+- A form waits up to 8 seconds for its write. When the write cannot go out before a retry, the
+  form closes at once and the row shows as waiting.
+
+**A row the server lists is an answer too.** When the answer to a create or a payment is lost
+and the group is read before the resend, the row comes back under the same `clientId`. The
+client takes it as the answer: it shows once, counts once, and is not sent again.
+
+**A confirmed write stays on the device until a read returns it.** The saved rows, summary,
+group and list are updated when the write is confirmed, so an app killed before the next read
+opens on what was sent. The server works its balances out after it answers, so a read right
+behind a write may return the figure from before it. The group and the groups list hold their
+own figure until the server's moves. The list also counts the unsent writes of groups not opened
+since launch, from their saved rows.
+
+**Only a rejected session signs out.** A `401` that a refresh does not cure does; any other
+answer to the profile read keeps the member in. The queue stays on the device under that
+member's id. It goes out when the same person signs in again, and a request made for one person
+is dropped rather than sent with another's token.
 
 **What needs a connection says so.** Signing in, creating an invite, looking up or accepting
 one, and deactivating or deleting the account are never queued. Each needs an answer from the
