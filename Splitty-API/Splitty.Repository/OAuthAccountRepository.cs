@@ -33,7 +33,7 @@ public class OAuthAccountRepository(ApplicationDbContext context) : IOAuthAccoun
             // Leaving the failed insert tracked would replay it on the next save.
             entry.State = EntityState.Detached;
 
-            throw new InvalidOperationException("This provider account is already linked.");
+            throw new RequestRefusedException("This provider account is already linked.");
         }
     }
 }

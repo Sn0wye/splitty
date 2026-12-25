@@ -1,5 +1,7 @@
 using System.Security.Claims;
+using Npgsql;
 using Splitty.DTO.Response;
+using Splitty.Repository;
 using Splitty.Service;
 
 namespace Splitty.API.Middleware;
@@ -19,7 +21,7 @@ public class GlobalExceptionHandlingMiddleware(
         {
             await WriteAsync(context, ex.StatusCode, ex.Message, ex, ex.Code, ex.Expense, ex.Cap);
         }
-        catch (InvalidOperationException ex)
+        catch (RequestRefusedException ex)
         {
             await WriteAsync(context, 400, ex.Message, ex);
         }
@@ -37,16 +39,38 @@ public class GlobalExceptionHandlingMiddleware(
         }
         catch (Exception ex)
         {
-            // The mapped exceptions above are refusals the service meant to make; only this one
-            // is a fault, so only this one is logged.
+            // The mapped exceptions above are refusals the service meant to make; only these are
+            // faults, so only these are logged. A client may send the request again after either
+            // status, so a refusal must never end up here.
             logger.LogError(ex, "Unhandled exception on {Method} {Path} for user {UserId} ({TraceId})",
                 context.Request.Method,
                 context.Request.Path.Value,
                 context.User.FindFirstValue(ClaimTypes.NameIdentifier),
                 context.TraceIdentifier);
 
-            await WriteAsync(context, 500, "An error occurred while processing your request.", ex);
+            if (IsDatabaseUnavailable(ex))
+            {
+                await WriteAsync(context, 503, "The service is temporarily unavailable. Try again later.", ex);
+            }
+            else
+            {
+                await WriteAsync(context, 500, "An error occurred while processing your request.", ex);
+            }
         }
+    }
+
+    /// <summary>
+    /// Whether the database could not be reached, or failed in a way a retry can fix. Entity
+    /// Framework wraps these, in an <see cref="InvalidOperationException"/> among others.
+    /// </summary>
+    private static bool IsDatabaseUnavailable(Exception? ex)
+    {
+        for (; ex is not null; ex = ex.InnerException)
+        {
+            if (ex is NpgsqlException { IsTransient: true }) return true;
+        }
+
+        return false;
     }
 
     private async Task WriteAsync(

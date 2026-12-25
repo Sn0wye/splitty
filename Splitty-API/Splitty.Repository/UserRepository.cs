@@ -20,7 +20,7 @@ public class UserRepository(ApplicationDbContext context): IUserRepository
             // Leaving the failed insert tracked would replay it on the next save.
             entry.State = EntityState.Detached;
 
-            throw new InvalidOperationException("User with this email already exists.");
+            throw new RequestRefusedException("User with this email already exists.");
         }
     }
 

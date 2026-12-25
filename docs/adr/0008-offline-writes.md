@@ -39,6 +39,10 @@ and a few error codes, and the client decides the rest.
 - **`currency`** on a write, optional: the group currency the client believed it was writing
   in. Refused with `409 currency_changed` when the group has since been relabelled (ADR 0007),
   because the amounts would silently change meaning.
+- **A `400` is final and a 5xx is not.** The client gives a refused write up and sends a failed
+  one again, so a database that cannot be reached answers `503`. A write that got a 5xx may
+  have been saved, when only the answer to its commit was lost. Sending it again with the same
+  `clientId` or `opId` is safe either way.
 - `POST /settle` and the settlement edit answer with the row, like the expense routes, so the
   client can match its queued settlement by `clientId` instead of guessing.
 

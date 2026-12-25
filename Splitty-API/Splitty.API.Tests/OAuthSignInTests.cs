@@ -60,7 +60,7 @@ public sealed class OAuthSignInTests
         var attacker = await client.SignInResponseAsync(
             FakeGoogleTokenExchanger.Encode("sub-attacker", email, emailVerified: false, "Mallory"));
 
-        Assert.NotEqual(HttpStatusCode.OK, attacker.StatusCode);
+        await ErrorResponseAssertions.AssertErrorAsync(attacker, HttpStatusCode.BadRequest);
 
         // The attacker's subject must not exist at all: not against the victim, and not
         // against any other user either. Asserting only "did not return 200" would pass

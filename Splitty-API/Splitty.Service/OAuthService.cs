@@ -1,4 +1,5 @@
 using Splitty.Domain.Entities;
+using Splitty.Repository;
 using Splitty.Repository.Interfaces;
 using Splitty.Service.Interfaces;
 
@@ -44,7 +45,7 @@ public class OAuthService(
             // a known user's email takes over that account.
             if (!identity.EmailVerified)
             {
-                throw new InvalidOperationException(
+                throw new RequestRefusedException(
                     "This email is already registered and Google has not verified it for this account.");
             }
 
