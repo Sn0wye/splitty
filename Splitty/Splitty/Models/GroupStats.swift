@@ -153,7 +153,7 @@ struct TopExpense: Codable, Equatable {
 
     /// An expense not sent yet has a negative id, lower for each newer one. It will get a
     /// higher id than any the server has given, so it ranks as the newest.
-    private static func rank(ofId id: Int) -> Int { id < 0 ? .max + id : id }
+    private static func rank(ofId id: Int) -> Int { id < 0 ? Int.max / 2 - id : id }
 }
 
 /// Group = group spend, Mine = share.

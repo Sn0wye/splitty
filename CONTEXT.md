@@ -325,8 +325,11 @@ the generation; a group rename sets its name and description in place.
 
 ## Group stats
 
-`GET /group/{groupId}/stats?from=&to=&tz=` answers the Charts screen: group spend and the
-caller's share for a range, per category, each with its five largest expenses. It reads
+`GET /group/{groupId}/stats?from=&to=&tz=` answers group spend and the caller's share for a
+range, per category, each with its five largest expenses. The iOS app no longer calls it: it
+computes the same figures from the rows on the device (`GroupStats(rows:userId:query:)`) so
+Charts works offline and counts unsent writes. The two must agree, so a change to these rules
+is made in both; older versions of the app still use the route. It reads
 the `Type = Expense` rows directly, never `Balance`, so it is current the moment an expense
 is saved and ignores `BalancesPending`.
 
@@ -346,7 +349,8 @@ overall or under any heading.
 active recurring expenses (neither finished nor stopped), soonest due first, each with its
 frequency, `nextDueOn`, `endsOn`, and `progress { added, total }`, where `total` is null for
 one with no end. Members only (invariant 3). It does not catch up: only `GET group` does
-(ADR 0006), and the app opens the group before Plans.
+(ADR 0006), and the app opens the group before Plans. The app keeps the last answer per group
+and shows it, with unsent writes applied, when the read fails.
 
 ## Auth
 
@@ -668,10 +672,11 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   pass-through method to the client.
 - `AuthenticationManager.currentUser` is the signed-in `User`: set from the sign-in response,
   and fetched once on a cold launch that restored a stored refresh token. Everything that says
-  "you" reads it. Not cached in UserDefaults — a second copy of the profile can go stale, the
-  Keychain credentials cannot. When the profile read fails for want of a network, it is
-  filled from the stored access token's claims (id, name, email) and replaced by the real
-  profile once a read succeeds. The profile route is `GET /profile`.
+  "you" reads it. The last profile the server gave is kept in `LocalStore` per user, shown on
+  the next launch until a read replaces it, and removed on sign-out. With none kept, it is
+  filled from the stored access token's claims (id, name, email). A read that fails for want
+  of a network is tried again when the app returns to the foreground. The profile route is
+  `GET /profile`.
 - **Group sessions** — a single observable session owns each group's snapshot and commands.
   Up to eight recently opened sessions live above the tab switch; reopening one shows cached
   data while a fresh read runs. A read that returns the rows already shown publishes
@@ -683,28 +688,29 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   watcher per session supplies the header, Balances and Settle-up with the same summary and
   pending status. The session also decides whether a saved settle-up payment is new or edited,
   when settle-up forces a fresh summary, and what a delete's outcome is.
-- **Offline** — see `docs/adr/0008-offline-writes.md`. `LocalStore` (SQLite through the
-  system `libsqlite3`, in Application Support, excluded from backup) keeps, per signed-in
-  user, the groups list, each group's last snapshot (group, expenses, summary) and the
-  **outbox**: writes made on this device that the server has not confirmed. A session opens
-  on its snapshot and keeps it when a read fails; the groups list saves every group's rows
-  after it loads, reading expenses and summary only, never `GET group`, which catches
-  recurring expenses up. `Outbox` sends writes one at a time in the order they were made,
-  under the write's id as `clientId` or `opId`, retries network failures with backoff and
-  again when the path comes back or the app returns to the foreground, and merges a queued
-  write into one not yet sent to the same row. Expense creates, plain edits and deletes, new
-  payments and payment deletes go through it; a repeating expense, a "this and following"
-  edit and a payment edit stay online-only. An edit sends only the field groups the member
-  changed (money, description, category, date). A `version_conflict` over other groups is
-  resent against the newer row on its own; over the same group, or an edit of a deleted row,
-  the write keeps a problem and waits in **Unsent changes** for the member. A refusal on a
-  write's first send is shown where it was made, as before. While writes are queued the
-  header net and the debts are an **estimate**: the server's simplified debts give every
-  member's net, each queued write adds its change, and `LedgerMath` simplifies them again
-  with the server's greedy order. A cold launch with no network reads who is signed in from
-  the stored access token's claims, so the app opens on that user's copy. A sign-out the
-  member chooses deletes the copy and warns when unsent writes would go with it; a sign-out
-  forced by a rejected refresh keeps it.
+- **Offline** — see `docs/adr/0008-offline-writes.md`. `LocalStore` (SQLite through the system
+  `libsqlite3`, in Application Support, excluded from backup) keeps, per signed-in user, the
+  groups list, their profile, each group's last snapshot (group, expenses, summary) and last
+  Plans answer, and the **outbox**: writes made on this device that the server has not
+  confirmed. A session opens on its snapshot and keeps it when a read fails; the groups list
+  saves every group's rows after it loads, reading expenses and summary only, never `GET
+  group`, which catches recurring expenses up. `Outbox` sends writes one at a time in the order
+  they were made, under the write's id as `clientId` or `opId`, retries network failures with
+  backoff and again when the path comes back or the app returns to the foreground, and merges a
+  write into the last one queued for the same row unless the server may already have that one.
+  Expense creates, edits and deletes, "this and following" ones included, and payments, their
+  edits and deletes go through it; creating an expense that repeats stays online-only.
+  `RecurringProjection` works out what a "this and following" write does to the later rows and
+  the plans. An edit sends only the field groups the member changed (money, description,
+  category, date). A `version_conflict` over other groups is resent against the newer row on
+  its own; over the same group, or an edit of a deleted row, the write keeps a problem and
+  waits in **Unsent changes** for the member. A refusal on a write's first send is shown where
+  it was made, as before. While writes are queued the header net and the debts are an
+  **estimate**: the server's simplified debts give every member's net, each queued write adds
+  its change, and `LedgerMath` simplifies them again with the server's greedy order. A cold
+  launch with no network reads who is signed in from the stored access token's claims, so the
+  app opens on that user's copy. A sign-out the member chooses deletes the copy and warns when
+  unsent writes would go with it; a sign-out forced by a rejected refresh keeps it.
 
 **Money is integer cents everywhere on the client**, converted to `Double` once at the
 request boundary (`Money`). The API validates that splits sum *exactly* to the total against
