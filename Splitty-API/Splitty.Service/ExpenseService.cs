@@ -130,6 +130,7 @@ public class ExpenseService(
     /// wins over any edit (docs/adr/0008-offline-writes.md), so it is done again on the rows as
     /// they are now. What follows stays what followed when this was asked: an expense moved
     /// meanwhile is still deleted, and one that was before <paramref name="expense"/> is not.
+    /// One that catch-up adds meanwhile comes due after them all, so it is deleted too.
     /// </summary>
     private async Task DeleteFollowingAsync(Expense expense, int recurringExpenseId)
     {
@@ -142,8 +143,9 @@ public class ExpenseService(
 
         for (var attempt = 1; ; attempt++)
         {
-            var later = await expenseRepository.GetAddedAfterAsync(recurringExpenseId, from, following);
+            // First, so that an expense catch-up adds after this read makes the save fail.
             var recurring = await recurringExpenseRepository.GetForUpdateAsync(recurringExpenseId);
+            var later = await expenseRepository.GetAddedAfterAsync(recurringExpenseId, from, following);
 
             // Moved past the others meanwhile, it would be listed twice.
             later.RemoveAll(e => e.Id == expenseId);
@@ -151,8 +153,8 @@ public class ExpenseService(
 
             try
             {
-                await expenseRepository.SaveFollowingAsync(
-                    current is null ? later : later.Append(current), recurring);
+                await expenseRepository.InTransactionAsync(() => expenseRepository.SaveFollowingAsync(
+                    current is null ? later : later.Append(current), recurring));
                 return;
             }
             // Each failure means another write got through, so this ends once they stop.

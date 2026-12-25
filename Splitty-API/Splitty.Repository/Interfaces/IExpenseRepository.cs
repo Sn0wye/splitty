@@ -28,7 +28,12 @@ public interface IExpenseRepository
 
     /// <summary>
     /// Deletes <paramref name="removed"/> and <paramref name="stopped"/>, and saves every other
-    /// tracked change, in one save. A "this and following" edit or delete is one write.
+    /// tracked change. A "this and following" edit or delete is one write, so call it inside
+    /// <see cref="InTransactionAsync"/>. Throws <see cref="ConcurrentEditException"/> when an
+    /// expense changed since it was read, or when <paramref name="stopped"/> has added one
+    /// since: that expense may be missing from <paramref name="removed"/>, and would stay as a
+    /// plain one. One added between reading the expenses and reading <paramref name="stopped"/>
+    /// goes unnoticed, so read <paramref name="stopped"/> first.
     /// </summary>
     Task SaveFollowingAsync(IEnumerable<Expense> removed, RecurringExpense? stopped);
 
