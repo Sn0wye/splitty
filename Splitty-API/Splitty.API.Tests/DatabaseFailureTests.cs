@@ -115,10 +115,12 @@ public sealed class DatabaseFailureTests(ApiFactory factory)
     }
 
     /// Otherwise the resend would look like a stolen token and sign the member out.
-    [Fact]
-    public async Task A_refresh_whose_commit_failed_can_be_sent_again()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_refresh_whose_commit_failed_or_was_not_heard_can_be_sent_again(bool committed)
     {
-        var failure = new CommitFailure(factory, committed: false);
+        var failure = new CommitFailure(factory, committed);
         await using var host = factory.WithInterceptor(failure);
         var client = ApiClient.Create(host);
         var refreshToken = (await client.SignInAsync()).RefreshToken;

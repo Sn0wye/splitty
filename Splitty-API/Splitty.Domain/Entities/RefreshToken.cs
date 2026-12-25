@@ -4,7 +4,8 @@ using System.Text.Json.Serialization;
 namespace Splitty.Domain.Entities;
 
 /// One refresh token the API handed out. Each row is used once: a refresh revokes it and
-/// inserts its replacement in the same family. See
+/// inserts its replacement in the same family. Until that one is used, the old token can still
+/// ask for another. See
 /// docs/adr/0005-short-access-tokens-with-rotating-refresh-tokens.md.
 [Table("RefreshToken")]
 public class RefreshToken
@@ -29,8 +30,9 @@ public class RefreshToken
 
     public DateTime? RevokedAt { get; init; }
 
-    /// The row this one was rotated into. Null on the newest row of a live family, and on
-    /// rows revoked by reuse detection or logout rather than by rotation.
+    /// The row this one was rotated into, or the latest to take that row's place. Null on the
+    /// newest row of a live family, and on rows revoked by anything but rotation: reuse
+    /// detection, logout, or a replacement dropped because nobody received it.
     public Guid? ReplacedById { get; init; }
 
     [JsonIgnore]
