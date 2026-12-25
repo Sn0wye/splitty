@@ -63,10 +63,39 @@ public sealed class GroupRenameTests(ApiFactory factory)
         var group = await GroupFixture.CreateAsync(factory);
 
         var body = await group.Owner.ReadJsonAsync(
-            await group.Owner.UpdateGroupAsync(group.Id, new { name = "Renamed", description = "" }));
+            await group.Owner.UpdateGroupAsync(group.Id, new { name = "Renamed" }));
 
         Assert.Equal("Renamed", body.GetProperty("name").GetString());
         Assert.Equal("test", body.GetProperty("description").GetString());
+    }
+
+    /// Spaces are stored as sent, like when a group is created; only a missing field is kept.
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task A_blank_description_replaces_the_stored_one(string description)
+    {
+        var group = await GroupFixture.CreateAsync(factory);
+
+        var body = await group.Owner.ReadJsonAsync(
+            await group.Owner.UpdateGroupAsync(group.Id, new { description }));
+        var read = await group.Owner.ReadJsonAsync(await group.Owner.GetGroupAsync(group.Id));
+
+        Assert.Equal(description, body.GetProperty("description").GetString());
+        Assert.Equal(description, read.GetProperty("description").GetString());
+    }
+
+    [Fact]
+    public async Task An_empty_name_keeps_the_stored_one()
+    {
+        var group = await GroupFixture.CreateAsync(factory);
+        var before = await group.Owner.ReadJsonAsync(await group.Owner.GetGroupAsync(group.Id));
+
+        var body = await group.Owner.ReadJsonAsync(
+            await group.Owner.UpdateGroupAsync(group.Id, new { name = "", description = "" }));
+
+        Assert.Equal(before.GetProperty("name").GetString(), body.GetProperty("name").GetString());
+        Assert.Equal("", body.GetProperty("description").GetString());
     }
 
     [Fact]
