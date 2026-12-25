@@ -23,7 +23,6 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
         try
         {
             await context.SaveChangesAsync();
-            return true;
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException
                                            {
@@ -35,6 +34,17 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
             context.ChangeTracker.Clear();
             return false;
         }
+
+        // Asked after the insert, which the index lets through only once no row has this client
+        // id. If one had, its delete has committed by now, and its record with it.
+        if (expense.ClientId is { } clientId
+            && await context.DeletedClientId.AnyAsync(d => d.GroupId == expense.GroupId && d.ClientId == clientId))
+        {
+            context.ChangeTracker.Clear();
+            throw new ConcurrentEditException();
+        }
+
+        return true;
     }
 
     private const string ClientIdIndex = "IX_Expense_GroupId_ClientId";
@@ -70,6 +80,7 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
     
     public async Task DeleteAsync(Expense expense)
     {
+        await RecordDeletedAsync([expense]);
         context.Expense.Remove(expense);
 
         try
@@ -97,8 +108,9 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
             .ToListAsync();
     }
 
-    public async Task SaveFollowingAsync(IEnumerable<Expense> removed, RecurringExpense? stopped)
+    public async Task SaveFollowingAsync(IReadOnlyCollection<Expense> removed, RecurringExpense? stopped)
     {
+        await RecordDeletedAsync(removed);
         context.Expense.RemoveRange(removed);
 
         await OrThrowConcurrentAsync(() => context.SaveChangesAsync());
@@ -116,6 +128,19 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
         {
             context.ChangeTracker.Clear();
             throw new ConcurrentEditException();
+        }
+    }
+
+    /// Another delete of the same row may have recorded it already.
+    private async Task RecordDeletedAsync(IReadOnlyCollection<Expense> removed)
+    {
+        foreach (var expense in removed.Where(e => e.ClientId is not null))
+        {
+            await context.Database.ExecuteSqlAsync($"""
+                INSERT INTO "DeletedClientId" ("GroupId", "ClientId")
+                VALUES ({expense.GroupId}, {expense.ClientId})
+                ON CONFLICT DO NOTHING
+                """);
         }
     }
 

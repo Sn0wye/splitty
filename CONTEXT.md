@@ -64,7 +64,7 @@ or the balance replay, without loading member or user graphs for response mappin
 
 ## Domain model
 
-`User`, `Group`, `GroupMembership`, `Expense`, `ExpenseSplit`, `Balance`.
+`User`, `Group`, `GroupMembership`, `Expense`, `ExpenseSplit`, `DeletedClientId`, `Balance`.
 
 - A `Group` has many `GroupMembership` rows. Membership is the *only* access control in
   the system — see below.
@@ -134,9 +134,10 @@ row, when the row has moved on. `LastOpId` is the id of the last edit applied, s
 resent with the same `opId` answers with the row instead of a conflict with itself. A write
 may also send the group `currency` it believed in, refused with `409 currency_changed` when
 the group has since been relabelled (ADR 0007). A delete never sends a version: **a delete
-wins over any edit**, and an edit of a deleted row is a `404`. All of it lives on the row, in
-the save that writes it, never in a table of its own: see
-`docs/adr/0008-offline-writes.md`.
+wins over any edit**, and an edit of a deleted row is a `404`. It wins over its create too: the
+`ClientId` of a deleted row stays in `DeletedClientId`, and a create or settle resent with it is a
+`409 version_conflict` without a row. Everything else lives on the row, in the save that writes
+it: see `docs/adr/0008-offline-writes.md`.
 
 `Group` has a `ClientId` too, unique per creator, so a group create may be resent the same way.
 A **repeating expense** may not start before today, unless its create carries a `clientId`: then
@@ -645,7 +646,7 @@ Enums serialize as snake_case strings (`JsonStringEnumConverter` in `Program.cs`
 `ErrorResponse.code` is set only where a client must tell refusals with the same status
 apart: leaving or removing a member answers 409 with `outstanding_balance` or
 `balances_pending`; a stale edit answers 409 `version_conflict` with the current row in
-`expense`; a write in a currency the group no longer has answers 409 `currency_changed`; a
+`expense`, and a create sent again after its row was deleted answers the same without one; a write in a currency the group no longer has answers 409 `currency_changed`; a
 settlement over the cap answers 400 `settlement_exceeds_cap` with the cap in `cap`. Services
 raise the coded refusals as `RefusalException`, which the middleware maps. Branch on the code,
 never on `message`, which is English prose. Every other error omits the key.

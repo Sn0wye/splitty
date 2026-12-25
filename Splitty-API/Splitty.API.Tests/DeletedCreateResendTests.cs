@@ -13,6 +13,7 @@ namespace Splitty.API.Tests;
 public sealed class DeletedCreateResendTests(ApiFactory factory)
 {
     private const string AddsAnExpense = "INSERT INTO \"Expense\" (";
+    private const string RecordsADelete = "INSERT INTO \"DeletedClientId\"";
     private const string DeletesAnExpense = "DELETE FROM \"Expense\"";
 
     [Theory]
@@ -28,12 +29,16 @@ public sealed class DeletedCreateResendTests(ApiFactory factory)
 
         var interceptor = new CommandInterceptor();
         await using var host = factory.WithInterceptor(interceptor);
-        if (deletedBy != "a delete")
+        if (deletedBy == "a delete that lost a race to an edit")
         {
             interceptor.Before(command => command.CommandText.Contains(DeletesAnExpense), async () =>
-                (await (deletedBy == "a delete sent twice at once"
-                    ? group.Guest.DeleteExpenseAsync(group.Id, id)
-                    : group.Guest.UpdateExpenseAsync(group.Id, id, new { description = "Edited" }))).EnsureSuccessStatusCode());
+                (await group.Guest.UpdateExpenseAsync(group.Id, id, new { description = "Edited" })).EnsureSuccessStatusCode());
+        }
+        else if (deletedBy == "a delete sent twice at once")
+        {
+            // Both have read the row. Any later, and the second waits for the first to commit.
+            interceptor.Before(command => command.CommandText.Contains(RecordsADelete), async () =>
+                (await group.Guest.DeleteExpenseAsync(group.Id, id)).EnsureSuccessStatusCode());
         }
 
         var deleted = await ApiClient.Create(host, group.GuestToken).DeleteExpenseAsync(group.Id, id);

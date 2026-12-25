@@ -25,7 +25,7 @@ public class ErrorResponse
 
     /// <summary>
     /// The row as it is now, on <c>version_conflict</c>, so the client can merge without
-    /// another read. Omitted otherwise.
+    /// another read. Omitted otherwise, and when a create is sent again after its row was deleted.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ExpenseResponse? Expense { get; set; }
@@ -61,7 +61,8 @@ public enum ErrorCode
     [JsonStringEnumMemberName("balances_pending")]
     BalancesPending,
 
-    /// An edit named a version the row has moved past. The body carries the current row.
+    /// An edit named a version the row has moved past. The body carries the current row. Without
+    /// a row: a create was sent again after the row it made was deleted (ADR 0008).
     [JsonStringEnumMemberName("version_conflict")]
     VersionConflict,
 

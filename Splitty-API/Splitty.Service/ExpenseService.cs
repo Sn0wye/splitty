@@ -27,7 +27,7 @@ public class ExpenseService(
         // have changed since (a member leaving, the currency) can refuse it.
         if (await ClientWrites.ExistingAsync(readModel, dto.GroupId, dto.ClientId, ExpenseType.Expense) is { } existing)
         {
-            return await readModel.GetExpenseAsync(dto.GroupId, existing, userId);
+            return await ClientWrites.AnswerAsync(readModel, dto.GroupId, existing, userId);
         }
 
         // Percentages are meaningless off a percentage expense, so they are dropped rather
@@ -82,14 +82,11 @@ public class ExpenseService(
             expense.RecurringExpense = StartRecurring(expense, f, dto.TimeZone, dto.EndsOn);
         }
 
-        var created = false;
-        await groupLedger.WriteAsync(expense.GroupId, async () => created = await expenseRepository.CreateOnceAsync(expense));
-
-        if (!created)
+        if (!await ClientWrites.CreateOnceAsync(groupLedger, expenseRepository, expense))
         {
             // A resend of the same create got there first; its row is the answer.
             var first = await ClientWrites.ExistingAsync(readModel, dto.GroupId, dto.ClientId, ExpenseType.Expense);
-            return await readModel.GetExpenseAsync(dto.GroupId, first!.Value, userId);
+            return await ClientWrites.AnswerAsync(readModel, dto.GroupId, first!.Value, userId);
         }
 
         // One sent late has repeats due already. If this fails, opening the group adds them.
@@ -98,7 +95,7 @@ public class ExpenseService(
             await recurringExpenseService.CatchUpAsync(expense.GroupId);
         }
 
-        return await readModel.GetExpenseAsync(expense.GroupId, expense.Id, userId);
+        return await ClientWrites.AnswerAsync(readModel, expense.GroupId, expense.Id, userId);
     }
 
     /// <summary>
@@ -160,7 +157,7 @@ public class ExpenseService(
             try
             {
                 await groupLedger.WriteAsync(expense.GroupId, () => expenseRepository.SaveFollowingAsync(
-                    current is null ? later : later.Append(current), recurring));
+                    current is null ? later : [.. later, current], recurring));
                 return;
             }
             // Each failure means another write got through, so this ends once they stop.

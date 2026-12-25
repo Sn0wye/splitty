@@ -12,7 +12,7 @@ public sealed class RefusalException(int statusCode, ErrorCode code, string mess
     public int StatusCode { get; } = statusCode;
     public ErrorCode Code { get; } = code;
 
-    /// The row as it is now, for <see cref="ErrorCode.VersionConflict"/>.
+    /// The row as it is now, for <see cref="ErrorCode.VersionConflict"/>. Null when it was deleted.
     public ExpenseResponse? Expense { get; init; }
 
     /// The current cap, for <see cref="ErrorCode.SettlementExceedsCap"/>.
@@ -30,4 +30,11 @@ public sealed class RefusalException(int statusCode, ErrorCode code, string mess
         {
             Expense = current
         };
+
+    /// <summary>
+    /// For a create whose row was made and then deleted. The app takes a version conflict for a
+    /// row it cannot find to mean that someone deleted it, and offers to save it as new.
+    /// </summary>
+    public static RefusalException Deleted() =>
+        new(409, ErrorCode.VersionConflict, "This was already saved, and someone has deleted it since.");
 }

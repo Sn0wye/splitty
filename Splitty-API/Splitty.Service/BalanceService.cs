@@ -60,7 +60,7 @@ public class BalanceService(
         // cap, which that first send already paid down.
         if (await ClientWrites.ExistingAsync(readModel, groupId, clientId, ExpenseType.Payment) is { } existing)
         {
-            return await readModel.GetExpenseAsync(groupId, existing, callerId);
+            return await ClientWrites.AnswerAsync(readModel, groupId, existing, callerId);
         }
 
         if (payerId == payeeId)
@@ -123,16 +123,13 @@ public class BalanceService(
             settleExpense.Amount,
             settleExpense.Splits.Select(s => new SplitShape(s.Amount, s.Percentage)));
 
-        var created = false;
-        await groupLedger.WriteAsync(groupId, async () => created = await expenseRepository.CreateOnceAsync(settleExpense));
-
-        if (!created)
+        if (!await ClientWrites.CreateOnceAsync(groupLedger, expenseRepository, settleExpense))
         {
             var first = await ClientWrites.ExistingAsync(readModel, groupId, clientId, ExpenseType.Payment);
-            return await readModel.GetExpenseAsync(groupId, first!.Value, callerId);
+            return await ClientWrites.AnswerAsync(readModel, groupId, first!.Value, callerId);
         }
 
-        return await readModel.GetExpenseAsync(groupId, settleExpense.Id, callerId);
+        return await ClientWrites.AnswerAsync(readModel, groupId, settleExpense.Id, callerId);
     }
 
     private static RefusalException ExceedsCap(decimal owed, User payee) =>

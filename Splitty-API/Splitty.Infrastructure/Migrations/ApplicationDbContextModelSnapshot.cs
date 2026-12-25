@@ -54,6 +54,19 @@ namespace Splitty.Infrastructure.Migrations
                     b.ToTable("Balance");
                 });
 
+            modelBuilder.Entity("Splitty.Domain.Entities.DeletedClientId", b =>
+                {
+                    b.Property<int>("GroupId")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("GroupId", "ClientId");
+
+                    b.ToTable("DeletedClientId");
+                });
+
             modelBuilder.Entity("Splitty.Domain.Entities.Expense", b =>
                 {
                     b.Property<int>("Id")
@@ -559,6 +572,15 @@ namespace Splitty.Infrastructure.Migrations
                     b.Navigation("Peer");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Splitty.Domain.Entities.DeletedClientId", b =>
+                {
+                    b.HasOne("Splitty.Domain.Entities.Group", null)
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Splitty.Domain.Entities.Expense", b =>

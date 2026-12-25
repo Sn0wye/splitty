@@ -15,7 +15,8 @@ and a few error codes, and the client decides the rest.
   the row as it is now, even if another member edited it since, and it is given before any
   check that might have changed since the first send (membership, currency, the settlement
   cap). Two sends racing each other are settled by the index: the loser saves nothing and
-  reads the winner's row.
+  reads the winner's row. If the row was deleted since, the create is refused (see "A delete
+  wins").
 - **`ClientId` on a group**, the same idea for `POST /group`: unique per creator, through a
   partial unique index on `(CreatedBy, ClientId)`. A create resent with it answers with the
   group its first send made, as it is now, and makes nothing. The group and its creator's
@@ -60,6 +61,23 @@ delete is then done again, and an edit is refused like any that lost a race. Exp
 reused, so the client reads that `404` as "someone deleted this" and
 offers to record its edit as a new expense, which is a new row and not a restore.
 
+**A create sent again after its row was deleted is refused too**, a payment and a repeating
+expense included. Otherwise a lost answer would bring back, with its balances, what another
+member had deleted. The transaction that deletes a row with a `ClientId` also adds that id to
+`DeletedClientId`, one row of a group id and a UUID that goes with the group. A create looks
+there when it finds no row, before the checks that might have changed. It looks again after its
+own insert, in the same transaction, for a first send and its delete that both landed in
+between: the unique index makes the insert wait for a delete still running, so by then the record
+is there to see, and the insert is rolled back.
+
+The answer is `409 version_conflict` without an `expense`. The app already reads a version
+conflict on a row it cannot find as "someone deleted this": it stops sending, says so, and offers
+to save it as a new expense, under a new `clientId`. A `404` or a new code would be final too, but
+those builds would show only the message, in English, and offer nothing but to discard it.
+
+Keeping the deleted row itself, marked as deleted, was considered. Every read of money, the
+replay, the stats and the settlement cap among them, would then have to leave it out.
+
 Asking the deleting member instead was considered. The question would reach them hours later,
 when they no longer remember the row, and an edit made after a delete still loses.
 
@@ -71,7 +89,8 @@ an uncommitted transaction, the worker can read the old generation before the co
 message as superseded, and leave the group pending with no message of its own. Writing the key
 after the commit instead leaves a window where a crash makes the resend look like a conflict with
 itself. Columns on the row are written by the save that already exists, so they commit or fail
-with the write.
+with the write. Only a deleted row has nothing to keep its id on, so that one id goes to a table,
+in the ledger's transaction.
 
 The ledger's own transaction (`WriteAsync`) is not that one. It holds the save and the group's
 pending flag, and queues the message after the commit. They must commit together because a resend
@@ -95,8 +114,13 @@ changes, invites, and profile changes.
 ## Consequences
 
 - Rows written before this have no `ClientId` and start at version 1.
-- There are no tombstones and no change feed yet. A client brings itself up to date by reading
-  the whole group, as it did before. Delta sync is a later decision.
+- A row deleted before `DeletedClientId` existed has no record, so a create of it sent again
+  still brings it back. So does one deleted by an older API host during a deploy.
+- `DeletedClientId` is never cleaned up. A phone can stay offline for months, and the rows are
+  small and few: only rows made with a `ClientId`, once deleted.
+- It is not a change feed. It holds no row id and no time, and nothing reads it but a create. A
+  client brings itself up to date by reading the whole group, as it did before. Delta sync is a
+  later decision.
 - The settlement cap is read from rows, not stored balances, because a client back online
   sends its expenses and then its settlement into a group that is still pending. See
   `0009-the-settlement-cap-reads-the-rows.md`.
