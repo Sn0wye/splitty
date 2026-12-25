@@ -631,8 +631,13 @@ Two coexisting styles:
 - **Return `ActionResult` directly** for expected outcomes — `BadRequest`, `Unauthorized`,
   `Forbid`, `NotFound`, `Conflict`. Preferred for new code; the status code is explicit.
 - **Throw and let middleware map it.** `GlobalExceptionHandlingMiddleware` maps
-  `InvalidOperationException` → 400, `ArgumentException` → 400, `KeyNotFoundException`
-  → 404, `UnauthorizedAccessException` → 403, everything else → 500, all as `ErrorResponse`.
+  `RequestRefusedException` → 400, `ArgumentException` → 400, `KeyNotFoundException`
+  → 404, `UnauthorizedAccessException` → 403, a database that cannot be reached or that
+  failed in a way a retry can fix → 503, everything else → 500, all as `ErrorResponse`.
+
+A plain `InvalidOperationException` is a 500. EF Core throws one around every connection
+failure, so never throw it to refuse a request: the client would send that request again
+for good. A `400` is final to the client and a 5xx is not (ADR 0008).
 
 Enums serialize as snake_case strings (`JsonStringEnumConverter` in `Program.cs`).
 
@@ -662,7 +667,7 @@ request's log events in Seq.
 - **Seq** receives every `ILogger` event when `Seq__ServerUrl` and `Seq__ApiKey` are set, which
   is in production only (Coolify). The key is ingest-only and stamps `Application=Splitty`
   and `Environment=Production`. Unset, the API logs to the console alone.
-- The exception middleware logs only the unmapped 500 case. The mapped 4xx exceptions are
+- The exception middleware logs only its 500 and 503 answers. The mapped 4xx exceptions are
   refusals the service meant to make.
 - `POST /client-reports` takes crashes, hangs and non-fatal errors from the iOS app and logs
   them, crashes and hangs at Error, the rest at Warning. It stores nothing. It is anonymous,

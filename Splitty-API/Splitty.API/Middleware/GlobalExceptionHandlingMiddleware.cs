@@ -1,4 +1,3 @@
-using System.Net.Sockets;
 using System.Security.Claims;
 using Npgsql;
 using Splitty.DTO.Response;
@@ -40,15 +39,16 @@ public class GlobalExceptionHandlingMiddleware(
         }
         catch (Exception ex)
         {
-            // The mapped exceptions above are refusals the service meant to make; only this one
-            // is a fault, so only this one is logged.
+            // The mapped exceptions above are refusals the service meant to make; only these are
+            // faults, so only these are logged. A client may send the request again after either
+            // status, so a refusal must never end up here.
             logger.LogError(ex, "Unhandled exception on {Method} {Path} for user {UserId} ({TraceId})",
                 context.Request.Method,
                 context.Request.Path.Value,
                 context.User.FindFirstValue(ClaimTypes.NameIdentifier),
                 context.TraceIdentifier);
 
-            if (IsUnavailable(ex))
+            if (IsDatabaseUnavailable(ex))
             {
                 await WriteAsync(context, 503, "The service is temporarily unavailable. Try again later.", ex);
             }
@@ -63,18 +63,11 @@ public class GlobalExceptionHandlingMiddleware(
     /// Whether the database could not be reached, or failed in a way a retry can fix. Entity
     /// Framework wraps these, in an <see cref="InvalidOperationException"/> among others.
     /// </summary>
-    private static bool IsUnavailable(Exception? ex)
+    private static bool IsDatabaseUnavailable(Exception? ex)
     {
         for (; ex is not null; ex = ex.InnerException)
         {
-            // Npgsql counts neither a server that is shutting down nor a host name that does
-            // not resolve, which is what a stopped container looks like, as transient.
-            if (ex is NpgsqlException { IsTransient: true }
-                or PostgresException { SqlState: PostgresErrorCodes.AdminShutdown or PostgresErrorCodes.CrashShutdown }
-                or SocketException)
-            {
-                return true;
-            }
+            if (ex is NpgsqlException { IsTransient: true }) return true;
         }
 
         return false;
