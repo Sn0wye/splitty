@@ -1,4 +1,7 @@
 using Splitty.Domain.Entities;
+using Splitty.DTO.Response;
+using Splitty.Repository;
+using Splitty.Repository.Interfaces;
 using Splitty.Service.Interfaces;
 
 namespace Splitty.Service;
@@ -12,7 +15,8 @@ internal static class ClientWrites
 {
     /// <summary>
     /// The id of the row the group already stores under <paramref name="clientId"/>, or null.
-    /// A client id that names a row of the other type is a client bug, so it is refused.
+    /// A client id that names a row of the other type is a client bug, so it is refused. One
+    /// whose row was deleted is refused too: a delete wins, so it is never made again.
     /// </summary>
     public static async Task<int?> ExistingAsync(
         IGroupReadModel readModel,
@@ -22,7 +26,11 @@ internal static class ClientWrites
     {
         if (clientId is not { } id) return null;
 
-        if (await readModel.FindByClientIdAsync(groupId, id) is not { } row) return null;
+        if (await readModel.FindByClientIdAsync(groupId, id) is not { } row)
+        {
+            // Asked second, so a delete that lands between the two is seen.
+            return await readModel.IsDeletedClientIdAsync(groupId, id) ? throw RefusalException.Deleted() : null;
+        }
 
         if (row.Type != type)
         {
@@ -32,6 +40,43 @@ internal static class ClientWrites
         }
 
         return row.Id;
+    }
+
+    /// <summary>
+    /// Saves <paramref name="expense"/>, unless the group stores or has deleted a row under its
+    /// client id. Returns whether it did; when not, <see cref="ExistingAsync"/> has the answer.
+    /// </summary>
+    public static async Task<bool> CreateOnceAsync(
+        IGroupLedger groupLedger,
+        IExpenseRepository expenseRepository,
+        Expense expense)
+    {
+        var created = false;
+
+        try
+        {
+            await groupLedger.WriteAsync(
+                expense.GroupId, async () => created = await expenseRepository.CreateOnceAsync(expense));
+        }
+        catch (ConcurrentEditException)
+        {
+            // The first send's row was made and deleted meanwhile. This one was rolled back.
+        }
+
+        return created;
+    }
+
+    /// The row a create answers with, unless it was deleted just before this read.
+    public static async Task<ExpenseResponse> AnswerAsync(IGroupReadModel readModel, int groupId, int id, int userId)
+    {
+        try
+        {
+            return await readModel.GetExpenseAsync(groupId, id, userId);
+        }
+        catch (KeyNotFoundException)
+        {
+            throw RefusalException.Deleted();
+        }
     }
 
     public static async Task EnsureCurrencyAsync(IGroupReadModel readModel, int groupId, Currency? expected)

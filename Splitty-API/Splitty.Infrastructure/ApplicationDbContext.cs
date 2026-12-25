@@ -9,6 +9,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<Domain.Entities.GroupMembership> GroupMembership { get; set; }
     public DbSet<Domain.Entities.Expense> Expense { get; set; }
     public DbSet<Domain.Entities.ExpenseSplit> ExpenseSplit { get; set; }
+    public DbSet<Domain.Entities.DeletedClientId> DeletedClientId { get; set; }
     public DbSet<Domain.Entities.RecurringExpense> RecurringExpense { get; set; }
     public DbSet<Domain.Entities.RecurringExpenseSplit> RecurringExpenseSplit { get; set; }
     public DbSet<Domain.Entities.Balance> Balance { get; set; }
@@ -204,6 +205,16 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                 .WithMany()
                 .HasForeignKey(e => e.RecurringExpenseId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<Domain.Entities.DeletedClientId>(entity =>
+        {
+            entity.HasKey(d => new { d.GroupId, d.ClientId });
+
+            entity.HasOne<Domain.Entities.Group>()
+                .WithMany()
+                .HasForeignKey(d => d.GroupId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Domain.Entities.RecurringExpense>(entity =>

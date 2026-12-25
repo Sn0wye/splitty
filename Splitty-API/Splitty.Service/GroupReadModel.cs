@@ -261,6 +261,9 @@ public class GroupReadModel(ApplicationDbContext context, IAvatarResolver avatar
         return row is null ? null : (row.Id, row.Type);
     }
 
+    public Task<bool> IsDeletedClientIdAsync(int groupId, Guid clientId) =>
+        context.DeletedClientId.AnyAsync(d => d.GroupId == groupId && d.ClientId == clientId);
+
     public Task<int?> FindGroupByClientIdAsync(int creatorId, Guid clientId) =>
         context.Group
             .Where(g => g.CreatedBy == creatorId && g.ClientId == clientId)
