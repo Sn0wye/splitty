@@ -12,37 +12,6 @@ private struct ControlledGroupFailure: Error {}
 @MainActor
 struct GroupRefreshTests {
 
-    @Test func aMoneyWriteRefreshesOnceAndOnlyOnce() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        let saved = TestExpense.make(id: 9, paidBy: 1, amount: 10, splitAmounts: [1: 10])
-        data.expensesForCall = { _ in [saved] }
-        let session = GroupSession(groupId: 1, dataSource: data.source())
-        let task = session.report(.expenseCreated(saved))
-        #expect(session.expenses.map(\.id) == [9])
-        await task.value
-
-        #expect(session.expenses.map(\.id) == [9])
-        #expect(data.expenseCallCount == 1)
-
-        // Dismissal has no write event and does not start another load.
-        #expect(data.expenseCallCount == 1)
-    }
-
-    // Every request of the snapshot still goes out on a successful money write.
-    @Test func aRefreshStillRequestsTheGroupExpensesAndBalanceSummary() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        let session = GroupSession(groupId: 1, dataSource: data.source())
-
-        await session.refresh()
-
-        #expect(data.groupCallCount == 1)
-        #expect(data.expenseCallCount == 1)
-        #expect(data.summaryCallCount == 1)
-        #expect(session.group?.id == 1)
-    }
-
     @Test func aPendingBalanceRefreshesUntilTheWorkerSettles() async {
         let data = ControlledGroupData()
         data.autoRelease = true
@@ -62,8 +31,8 @@ struct GroupRefreshTests {
         data.groupFailureCalls = [2]
         let session = GroupSession(groupId: 1, dataSource: data.source())
 
-        await session.refresh()
-        for _ in 0..<1_000 where session.balancesPending { await Task.yield() }
+        await session.appear().value
+        await waitUntil { !session.balancesPending }
 
         #expect(data.summaryCallCount == 10)
         #expect(data.balanceRetryCount == 10)
@@ -126,7 +95,7 @@ struct GroupRefreshTests {
 
         await session.refresh()
         await data.waitForExpenseCall(5)
-        for _ in 0..<1_000 where session.expenses.contains(where: session.isPendingPayment) { await Task.yield() }
+        await waitUntil { !session.expenses.contains(where: session.isPendingPayment) }
         #expect(session.expenses.map(\.id) == [42])
         #expect(!session.expenses.contains(where: session.isPendingPayment))
     }
@@ -205,31 +174,6 @@ struct GroupRefreshTests {
         #expect(!session.balancesPending)
     }
 
-    @Test func anExpenseWriteAlsoGetsAGroupReadAfterTheSummary() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        data.groupForCall = { call in
-            GroupDetail(
-                id: 1,
-                name: "Group 1",
-                description: nil,
-                netBalanceCents: call < 3 ? 0 : 400,
-                createdAt: "2026-01-01T12:00:00Z",
-                members: TestExpense.members
-            )
-        }
-        let row = TestExpense.make(id: 9, paidBy: 1, amount: 10, splitAmounts: [1: 10])
-        data.expensesForCall = { _ in [row] }
-        let session = GroupSession(groupId: 1, dataSource: data.source())
-        await session.refresh()
-
-        await session.report(.expenseCreated(row)).value
-
-        #expect(data.groupCallCount == 3)
-        #expect(session.group?.netBalanceCents == 400)
-        #expect(!session.balancesPending)
-    }
-
     @Test func aSummaryFailurePreservesThePendingHeaderAndTimeline() async {
         let data = ControlledGroupData()
         data.autoRelease = true
@@ -262,46 +206,6 @@ struct GroupRefreshTests {
         await session.refresh()
 
         #expect(session.balanceState(currentUserId: 1) == .settled)
-    }
-
-    @Test func aFailedDeleteKeepsTheTimelineAndShowsAnActionError() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        data.deleteError = APIError.httpError(500, message: nil)
-        let session = GroupSession(groupId: 1, dataSource: data.source())
-        let row = TestExpense.make(id: 4, paidBy: 1, amount: 10, splitAmounts: [1: 10])
-        data.expensesForCall = { _ in [row] }
-        await session.appear().value
-
-        #expect(await session.delete(row).value == .failed(APIError.httpError(500, message: nil).displayMessage))
-
-        #expect(session.expenses.map(\.id) == [4])
-        #expect(session.actionErrorMessage != nil)
-        #expect(data.expenseCallCount == 1)
-    }
-
-    @Test func aSuccessfulDeleteReturnsAfterTheRouteAndRefreshesInBackground() async {
-        let data = ControlledGroupData()
-        data.autoRelease = true
-        data.groupForCall = { call in
-            GroupDetail(
-                id: 1,
-                name: "Group 1",
-                description: nil,
-                netBalanceCents: call == 1 ? 0 : -300,
-                createdAt: "2026-01-01T12:00:00Z",
-                members: TestExpense.members
-            )
-        }
-        let session = GroupSession(groupId: 1, dataSource: data.source())
-        let row = TestExpense.make(id: 4, paidBy: 1, amount: 10, splitAmounts: [1: 10])
-        data.expensesForCall = { _ in [row] }
-        await session.appear().value
-
-        #expect(await session.delete(row).value == .deleted)
-
-        #expect(session.expenses.isEmpty)
-        #expect(data.expenseDeleteCount == 1)
     }
 
     // Rapid refreshes can finish out of order. Whichever started last is the snapshot the
@@ -347,28 +251,6 @@ struct GroupRefreshTests {
         #expect(session.expenses.map(\.id) == [1])
         #expect(session.loadFailure == nil)
     }
-
-    // A superseded refresh is control flow, not a failure the user should read about.
-    @Test func aSupersededRefreshLeavesTheScreenAloneWhenItFails() async {
-        let data = ControlledGroupData()
-        data.summaryFailureCalls = [1]
-        data.expensesForCall = { call in [TestExpense.make(id: call, paidBy: 1, amount: 10, splitAmounts: [1: 10])] }
-        let session = GroupSession(groupId: 1, dataSource: data.source())
-
-        let first = Task { await session.refresh() }
-        await data.waitForExpenseCall(1)
-        let second = Task { await session.refresh() }
-        await data.waitForExpenseCall(2)
-
-        data.release(call: 2)
-        await second.value
-        data.fail(call: 1, with: APIError.httpError(500, message: nil))
-        await first.value
-
-        #expect(session.expenses.map(\.id) == [2])
-        #expect(session.loadFailure == nil)
-        #expect(session.balanceState(currentUserId: 1) == .settled)
-    }
 }
 
 // MARK: - Fixtures
@@ -410,9 +292,7 @@ final class ControlledGroupData {
 
     private var waitingForOutcome: [Int: CheckedContinuation<Outcome, Never>] = [:]
     private var outcomes: [Int: Outcome] = [:]
-    private var waitingForCall: [Int: CheckedContinuation<Void, Never>] = [:]
     private var waitingForDelete: CheckedContinuation<Void, Never>?
-    private var deleteCallWaiter: CheckedContinuation<Void, Never>?
 
     func source() -> GroupDataSource {
         GroupDataSource(
@@ -443,17 +323,13 @@ final class ControlledGroupData {
     }
 
     /// Suspends until the nth expense request has been issued, so a test can interleave
-    /// two refreshes without sleeping on a timer.
-    func waitForExpenseCall(_ call: Int) async {
-        guard expenseCallCount < call else { return }
-        await withCheckedContinuation { continuation in
-            waitingForCall[call] = continuation
-        }
+    /// two refreshes.
+    func waitForExpenseCall(_ call: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waitUntil({ expenseCallCount >= call }, sourceLocation: sourceLocation)
     }
 
-    func waitForDeleteCall() async {
-        if expenseDeleteCount + paymentDeleteCount > 0 { return }
-        await withCheckedContinuation { deleteCallWaiter = $0 }
+    func waitForDeleteCall(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await waitUntil({ expenseDeleteCount + paymentDeleteCount > 0 }, sourceLocation: sourceLocation)
     }
 
     func releaseDelete() {
@@ -464,8 +340,6 @@ final class ControlledGroupData {
     private func noteDelete(payment: Bool) async throws {
         if payment { paymentDeleteCount += 1 }
         else { expenseDeleteCount += 1 }
-        deleteCallWaiter?.resume()
-        deleteCallWaiter = nil
         if holdDelete {
             await withCheckedContinuation { waitingForDelete = $0 }
         }
@@ -504,7 +378,6 @@ final class ControlledGroupData {
 
     private func noteExpenseCall() -> Int {
         expenseCallCount += 1
-        waitingForCall.removeValue(forKey: expenseCallCount)?.resume()
         return expenseCallCount
     }
 

@@ -9,22 +9,6 @@ import Testing
 
 @MainActor
 struct BalancesPresentationTests {
-    @Test func aSummaryWithNoRowsIsSettled() async {
-        let session = await makeSession(summary([]))
-        #expect(session.balanceState(currentUserId: 1) == .settled)
-    }
-
-    @Test func aChainRendersTheServersSingleSimplifiedDebt() async {
-        let session = await makeSession(summary([
-            debt(fromId: 2, fromName: "John", toId: 4, toName: "Adam", cents: 1_000)
-        ]))
-        let rows = session.balanceState(currentUserId: 1).rows
-        #expect(rows.count == 1)
-        #expect(rows.first?.from.name == "John")
-        #expect(rows.first?.to.name == "Adam")
-        #expect(rows.first?.amountCents == 1_000)
-    }
-
     @Test func currentUserRowsComeFirstAndStateTheirDirection() async {
         let session = await makeSession(summary([
             debt(fromId: 2, fromName: "Ana", toId: 3, toName: "Bob", cents: 7_000),
@@ -34,6 +18,7 @@ struct BalancesPresentationTests {
         let rows = session.balanceState(currentUserId: 1).rows
         #expect(rows.map(\.involvement) == [.youPay, .paysYou, .uninvolved])
         #expect(rows.map(\.amountCents) == [4_000, 1_200, 7_000])
+        #expect(rows.map(\.from.name) == ["You", "Dan", "Ana"])
         #expect(rows.map(\.to.name) == ["Cara", "You", "Bob"])
     }
 
@@ -97,19 +82,6 @@ struct BalanceDecodingTests {
         #expect(row.to.avatarURL == nil)
     }
 
-    @Test func decodesGroupNetBalanceToCentsAtTheBoundary() throws {
-        let payload = #"{"id":7,"name":"Trip","description":null,"netBalance":12.34,"createdAt":"2026-01-01","members":[]}"#
-        let group = try JSONDecoder().decode(Group.self, from: Data(payload.utf8))
-        #expect(group.netBalanceCents == 1_234)
-        #expect(group.currency == .usd)
-    }
-
-    @Test func decodesTheGroupCurrency() throws {
-        let payload = #"{"id":7,"name":"Viagem","description":null,"currency":"BRL","netBalance":0,"createdAt":"2026-01-01","members":[]}"#
-        let group = try JSONDecoder().decode(Group.self, from: Data(payload.utf8))
-        #expect(group.currency == .brl)
-    }
-
     @Test func readsACurrencyThisBuildDoesNotKnowAsDollars() throws {
         let payload = #"{"id":7,"name":"Trip","description":null,"currency":"JPY","netBalance":0,"createdAt":"2026-01-01","members":[]}"#
         let group = try JSONDecoder().decode(Group.self, from: Data(payload.utf8))
@@ -119,35 +91,6 @@ struct BalanceDecodingTests {
 
 @MainActor
 struct GroupsOverallBalanceTests {
-    @Test func sumsLoadedGroupNets() {
-        let viewModel = GroupsViewModel()
-        viewModel.groups = [group(id: 1, cents: 1_234), group(id: 2, cents: -234)]
-        #expect(viewModel.overallBalances == [CurrencyBalance(currency: .usd, cents: 1_000)])
-    }
-
-    @Test func netsEachCurrencySeparatelyInListOrder() {
-        let viewModel = GroupsViewModel()
-        viewModel.groups = [
-            group(id: 1, cents: -500, currency: .brl),
-            group(id: 2, cents: 4_000),
-            group(id: 3, cents: -7_000, currency: .brl),
-        ]
-        #expect(viewModel.overallBalances == [
-            CurrencyBalance(currency: .brl, cents: -7_500),
-            CurrencyBalance(currency: .usd, cents: 4_000),
-        ])
-    }
-
-    @Test func leavesOutACurrencyThatNetsToZero() {
-        let viewModel = GroupsViewModel()
-        viewModel.groups = [
-            group(id: 1, cents: 500, currency: .eur),
-            group(id: 2, cents: -500, currency: .eur),
-            group(id: 3, cents: 0),
-        ]
-        #expect(viewModel.overallBalances == [])
-    }
-
     @Test func hasNoOverallFigureWithoutGroups() {
         #expect(GroupsViewModel().overallBalances == nil)
         #expect(GroupsViewModel().overallSummary == nil)

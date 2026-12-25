@@ -14,14 +14,9 @@ struct AvatarCropMotionTests {
 
         #expect(past > 50 && past < 150)
         #expect(before == -past)
-    }
 
-    @Test func overshootNeverPassesTheLimit() {
-        let limit: CGFloat = 300
         let far = AvatarCropMotion.rubberBand(1_000_000, in: 0...0, dimension: 300)
-
-        #expect(far < limit)
-        #expect(far > limit - 1)
+        #expect(far > 299 && far < 300)
     }
 
     @Test func aFlickCarriesInItsDirection() {

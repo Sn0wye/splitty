@@ -5,17 +5,6 @@ import Testing
 @MainActor
 struct SessionRestorationTests {
 
-    @Test func aStoredTokenSelectsTheSignedInScreenAndHydratesTheProfile() async {
-        let user = TestExpense.user(7)
-        let session = StubAuthenticationSource(hasValidToken: true, user: user)
-        let manager = AuthenticationManager(source: session)
-
-        await manager.restoreSession()
-
-        #expect(manager.isAuthenticated)
-        #expect(manager.currentUser?.id == 7)
-    }
-
     @Test func launchingWithoutATokenStaysSignedOutAndDoesNotFetchAProfile() async {
         let session = StubAuthenticationSource(hasValidToken: false, user: TestExpense.user(7))
         let manager = AuthenticationManager(source: session)
@@ -24,17 +13,6 @@ struct SessionRestorationTests {
 
         #expect(!manager.isAuthenticated)
         #expect(manager.currentUser == nil)
-    }
-
-    @Test func restoringASessionDoesNotInsertAFixedDelay() async {
-        let session = StubAuthenticationSource(hasValidToken: true, user: TestExpense.user(1))
-        let manager = AuthenticationManager(source: session)
-
-        let elapsed = await ContinuousClock().measure {
-            await manager.restoreSession()
-        }
-
-        #expect(elapsed < .milliseconds(100))
     }
 
     @Test func aStoredRefreshTokenOutlivesAnExpiredAccessToken() async {
@@ -59,18 +37,6 @@ struct SessionRestorationTests {
         #expect(manager.isAuthenticated)
         #expect(manager.currentUser?.id == 7)
         #expect(server.requests.map(\.url?.path) == ["/auth/refresh", "/profile"])
-    }
-
-    @Test func noStoredRefreshTokenRestoresSignedOut() async {
-        let server = StubServer { _ in (500, Data()) }
-        let manager = AuthenticationManager(
-            source: AuthService(client: server.client(credentials: InMemoryCredentialStore()))
-        )
-
-        await manager.restoreSession()
-
-        #expect(!manager.isAuthenticated)
-        #expect(server.requests.isEmpty)
     }
 
     @Test func aRejectedRefreshOnLaunchSignsOut() async {

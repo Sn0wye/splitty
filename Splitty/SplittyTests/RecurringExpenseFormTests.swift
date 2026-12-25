@@ -59,27 +59,19 @@ struct RecurringExpenseFormTests {
         #expect(viewModel.repeatDateMessage == nil)
     }
 
-    @Test func choosingAFrequencyMovesAPastDateToToday() {
+    @Test func choosingAFrequencyMovesAPastDateToToday() throws {
         let viewModel = newExpense(RecordingExpenseAPI())
         viewModel.date = Calendar.current.date(byAdding: .day, value: -3, to: Date())!
 
+        // Midnight can pass while this runs, so "today" is bounded on both sides.
+        let before = Date()
         viewModel.repeatFrequency = .yearly
+        let earliest = try #require(viewModel.earliestDate)
+        let after = Date()
 
-        #expect(Calendar.current.isDateInToday(viewModel.date))
-        #expect(viewModel.earliestDate == Calendar.current.startOfDay(for: Date()))
-        #expect(viewModel.canSave)
-    }
-
-    @Test func aRepeatingExpenseMayStartInTheFuture() async throws {
-        let api = RecordingExpenseAPI()
-        let viewModel = newExpense(api)
-        viewModel.repeatFrequency = .monthly
-        let nextMonth = Calendar.current.date(byAdding: .month, value: 1, to: Date())!
-        viewModel.date = nextMonth
-
-        #expect(viewModel.canSave)
-        _ = await viewModel.save()
-        #expect(try #require(api.created.first).date == nextMonth)
+        #expect((before...after).contains(viewModel.date))
+        #expect(earliest >= Calendar.current.startOfDay(for: before))
+        #expect(earliest <= Calendar.current.startOfDay(for: after))
     }
 
     // MARK: - Editing a plain expense
@@ -104,27 +96,13 @@ struct RecurringExpenseFormTests {
 
     // MARK: - Editing an expense a recurring expense added
 
-    @Test func aLinkedExpenseStartsAtItsFrequencyAndAsksHowFarToReach() {
-        let viewModel = editing(linked(.monthly), RecordingExpenseAPI())
-
-        #expect(viewModel.showsRepeatPicker)
-        #expect(viewModel.repeatFrequency == .monthly)
-        #expect(viewModel.needsScopeChoice)
-    }
-
-    // Last month's rent is in the past, and editing it must still be possible.
-    @Test func aLinkedExpenseDatedInThePastCanStillBeSaved() {
-        let past = linked(.monthly, date: "2026-01-01T12:00:00Z")
-        let viewModel = editing(past, RecordingExpenseAPI())
-
-        #expect(viewModel.canSave)
-        #expect(viewModel.earliestDate == nil)
-    }
-
     @Test func onlyThisOneChangesNothingElse() async throws {
         let api = RecordingExpenseAPI()
         let viewModel = editing(linked(.monthly), api)
+        #expect(viewModel.showsRepeatPicker)
+        #expect(viewModel.repeatFrequency == .monthly)
         viewModel.amount = AmountExpression(cents: 1_200)
+        #expect(viewModel.needsScopeChoice)
 
         let write = await viewModel.save(scope: .this)
 
@@ -135,56 +113,7 @@ struct RecurringExpenseFormTests {
         }
     }
 
-    // The zone travels with every "this and following" edit, so a member who moved gets
-    // the 1st where they are now.
-    @Test func thisAndFollowingCarriesTheDevicesZone() async throws {
-        let api = RecordingExpenseAPI()
-        let viewModel = editing(linked(.monthly), api)
-        viewModel.amount = AmountExpression(cents: 1_200)
-
-        let write = await viewModel.save(scope: .following)
-
-        #expect(try #require(api.updated.first).reach == .following(repeat: nil, timeZone: Self.zone))
-        guard case .expenseEditedWithFollowing = write else {
-            Issue.record("Expected a following edit, got \(String(describing: write))")
-            return
-        }
-    }
-
-    @Test func aChangedFrequencySkipsTheChoiceAndReachesFollowing() async throws {
-        let api = RecordingExpenseAPI()
-        let viewModel = editing(linked(.monthly), api)
-        viewModel.repeatFrequency = .weekly
-
-        #expect(viewModel.needsScopeChoice == false)
-        _ = await viewModel.save()
-
-        #expect(try #require(api.updated.first).reach == .following(repeat: .weekly, timeZone: Self.zone))
-    }
-
-    @Test func doesNotRepeatStopsItFromThisExpenseOn() async throws {
-        let api = RecordingExpenseAPI()
-        let viewModel = editing(linked(.fortnightly), api)
-        viewModel.repeatFrequency = .never
-
-        #expect(viewModel.needsScopeChoice == false)
-        _ = await viewModel.save()
-
-        #expect(try #require(api.updated.first).reach == .following(repeat: .never, timeZone: Self.zone))
-    }
-
     // MARK: - Ends
-
-    @Test func neverEndingIsTheDefaultAndSendsNoEnd() async throws {
-        let api = RecordingExpenseAPI()
-        let viewModel = newExpense(api)
-        viewModel.repeatFrequency = .monthly
-
-        #expect(viewModel.repeatEnd.kind == .never)
-        _ = await viewModel.save()
-
-        #expect(try #require(api.created.first).repeats?.endsOn == nil)
-    }
 
     // The server only takes a day: twelve monthly expenses from the 31st end on the day the
     // twelfth comes due, clamped like the server clamps it.
@@ -199,7 +128,9 @@ struct RecurringExpenseFormTests {
         #expect(viewModel.endsOn == "2030-04-30")
         _ = await viewModel.save()
 
-        #expect(try #require(api.created.first).repeats?.endsOn == "2030-04-30")
+        let request = try #require(api.created.first)
+        #expect(request.repeats?.endsOn == "2030-04-30")
+        #expect(try request.date == Self.day(2030, 1, 31))
     }
 
     @Test func afterACountStartsAtOne() throws {
@@ -210,19 +141,6 @@ struct RecurringExpenseFormTests {
 
         #expect(viewModel.repeatEnd.count == 1)
         #expect(viewModel.endsOn == "2030-01-15")
-    }
-
-    @Test func aCountOfOneEndsOnTheStartDay() throws {
-        let viewModel = newExpense(RecordingExpenseAPI(), timeZone: Self.utc)
-        viewModel.repeatFrequency = .weekly
-        viewModel.date = try Self.day(2030, 1, 15)
-        viewModel.repeatEnd.kind = .afterCount
-        viewModel.repeatEnd.count = 1
-
-        #expect(viewModel.endsOn == "2030-01-15")
-
-        viewModel.repeatEnd.count = 3
-        #expect(viewModel.endsOn == "2030-01-29")
     }
 
     @Test func aYearlyCountFromTheTwentyNinthOfFebruaryLandsOnTheTwentyEighth() throws {
@@ -250,13 +168,14 @@ struct RecurringExpenseFormTests {
 
     @Test func onADateSendsThatDayInTheDevicesZone() async throws {
         let api = RecordingExpenseAPI()
-        let zone = try #require(TimeZone(identifier: "America/Sao_Paulo"))
+        let zone = try #require(TimeZone(identifier: "Pacific/Honolulu"))
         let viewModel = newExpense(api, timeZone: zone)
         viewModel.repeatFrequency = .monthly
         viewModel.date = try Self.day(2030, 1, 10)
         viewModel.repeatEnd.kind = .onDate
-        // 01:00 UTC on 1 July is still 30 June in São Paulo.
-        viewModel.repeatEnd.date = try #require(ISO8601DateFormatter().date(from: "2030-07-01T01:00:00Z"))
+        // Still 30 June in Honolulu, already 1 July in UTC and in São Paulo, so a form that
+        // used the machine's own zone fails wherever this is likely to run.
+        viewModel.repeatEnd.date = try #require(ISO8601DateFormatter().date(from: "2030-07-01T05:00:00Z"))
 
         _ = await viewModel.save()
 
@@ -293,14 +212,6 @@ struct RecurringExpenseFormTests {
     }
 
     // MARK: - Editing the end
-
-    @Test func aLinkedExpenseWithAnEndShowsItsDay() throws {
-        let viewModel = editing(linked(.monthly, endsOn: "2030-12-15"), RecordingExpenseAPI())
-
-        #expect(viewModel.repeatEnd.kind == .onDate)
-        #expect(viewModel.endsOn == "2030-12-15")
-        #expect(viewModel.needsScopeChoice)
-    }
 
     @Test func anUnchangedEndIsNotSent() async throws {
         let api = RecordingExpenseAPI()

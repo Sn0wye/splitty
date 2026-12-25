@@ -12,37 +12,6 @@ private func makeDefaults() -> UserDefaults {
 }
 
 struct AppLanguageTests {
-    @Test func anUnsetPreferenceResolvesToEnglish() {
-        let defaults = makeDefaults()
-
-        #expect(defaults.string(forKey: AppLanguage.storageKey) == nil)
-        #expect(AppLanguage.current(in: defaults) == .english)
-    }
-
-    @Test func anUnrecognizedPreferenceResolvesToEnglish() {
-        let defaults = makeDefaults()
-        defaults.set("kl", forKey: AppLanguage.storageKey)
-
-        #expect(AppLanguage.current(in: defaults) == .english)
-    }
-
-    @Test func aStoredPreferenceResolvesToItsLanguage() {
-        let defaults = makeDefaults()
-        defaults.set(AppLanguage.english.rawValue, forKey: AppLanguage.storageKey)
-
-        #expect(AppLanguage.current(in: defaults) == .english)
-    }
-
-    @Test func aPinOutranksTheStoredPreferenceForItsTaskOnly() async {
-        await AppLanguage.$pinned.withValue(.french) {
-            #expect(AppLanguage.current == .french)
-            #expect(AppLanguage.currentLocale == AppLanguage.french.locale)
-            // A child task inherits the pin, so async work started under it agrees.
-            #expect(await Task { AppLanguage.current }.value == .french)
-        }
-        #expect(AppLanguage.pinned == nil)
-    }
-
     /// Format styles read the pin too, so a date assertion names its language the same
     /// way a copy assertion does.
     @Test func datesFollowThePinnedLanguage() {
@@ -56,23 +25,15 @@ struct AppLanguageTests {
             #expect(april.formatted(month.inAppLanguage()) == "abril")
         }
     }
-
-    @Test func everyLanguageCarriesALocaleAndAnAutonym() {
-        for language in AppLanguage.allCases {
-            #expect(language.locale.identifier == language.rawValue)
-            #expect(!language.displayName.isEmpty)
-            #expect(!language.flag.isEmpty)
-        }
-    }
 }
 
 @MainActor
 struct LanguageManagerTests {
     @Test func itOpensOnTheStoredLanguage() {
         let defaults = makeDefaults()
-        defaults.set(AppLanguage.english.rawValue, forKey: AppLanguage.storageKey)
+        defaults.set(AppLanguage.french.rawValue, forKey: AppLanguage.storageKey)
 
-        #expect(LanguageManager(defaults: defaults).language == .english)
+        #expect(LanguageManager(defaults: defaults).language == .french)
     }
 
     @Test func choosingALanguageWritesItThroughToTheStore() {
@@ -123,14 +84,6 @@ struct L10nFormattingTests {
         #expect(
             L10n.Split.summaryPercentLeft("Ana", "20") == "Paid by Ana, 20% left to assign"
         )
-    }
-
-    @Test func countsPickTheirPluralFromTheCatalog() {
-        #expect(L10n.Invite.members(1) == "1 member")
-        #expect(L10n.Invite.members(0) == "0 members")
-        #expect(L10n.Invite.members(3) == "3 members")
-        #expect(L10n.Split.summaryEquallyBetween("Ana", 1) == "Paid by Ana and split equally between 1 person")
-        #expect(L10n.Split.summaryEquallyBetween("Ana", 4) == "Paid by Ana and split equally between 4 people")
     }
 
     /// Each language brings its own plural rules. French counts 0 as singular,

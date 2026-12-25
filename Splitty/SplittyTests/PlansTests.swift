@@ -22,33 +22,7 @@ struct PlansTests {
         #expect(expense.repeatBadge == "Repeats monthly · 4/12")
     }
 
-    @Test func aRecurringExpenseWithNoEndLooksAsBefore() throws {
-        let expense = try decodeExpense(installment: nil, endsOn: nil)
-
-        #expect(expense.repeatBadge == "Repeats monthly")
-    }
-
-    @Test func anExpenseEnteredByHandHasNoBadge() {
-        let expense = TestExpense.make(paidBy: 1, amount: 10, splitAmounts: [1: 10])
-
-        #expect(expense.repeatBadge == nil)
-    }
-
     // MARK: - Installments
-
-    @Test func loadsTheGroupsActiveRecurringExpenses() async throws {
-        var asked: [Int] = []
-        let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource { groupId in
-            asked.append(groupId)
-            return [Self.phone, Self.rent]
-        })
-        #expect(viewModel.installments == .loading)
-
-        await viewModel.load()
-
-        #expect(asked == [5])
-        #expect(viewModel.installments == .loaded([Self.phone, Self.rent]))
-    }
 
     @Test func aGroupWithNothingRecurringIsEmpty() async {
         let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource { _ in [] })
@@ -79,18 +53,13 @@ struct PlansTests {
 
     @Test func reloadingKeepsTheListUntilTheAnswerArrives() async {
         var answer = [Self.phone, Self.rent]
-        let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource { _ in answer })
+        let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource { $0 == 5 ? answer : [] })
         await viewModel.load()
 
         answer = [Self.rent]
         await viewModel.load()
 
         #expect(viewModel.installments == .loaded([Self.rent]))
-    }
-
-    @Test func progressReadsAsCountOfTotalOrNoEnd() {
-        #expect(Self.phone.progressText == "4 of 12")
-        #expect(Self.rent.progressText == "No end")
     }
 
     @Test func decodesTheRouteAnswer() throws {

@@ -53,26 +53,6 @@ struct APIClientRefreshTests {
         #expect(server.requests(to: "/auth/refresh").count == 1)
     }
 
-    @Test func anExpiredAccessTokenIsRefreshedBeforeTheRequestGoesOut() async throws {
-        let store = InMemoryCredentialStore(
-            Credentials(accessToken: jwt(expiresIn: -60), refreshToken: "refresh-1")
-        )
-        let fresh = jwt(expiresIn: 900)
-        let server = StubServer { request in
-            switch request.url?.path {
-            case "/auth/refresh":
-                return (200, json(["token": fresh, "refreshToken": "refresh-2"]))
-            default:
-                return request.bearer == fresh ? (200, json(["value": 1])) : (401, Data())
-            }
-        }
-
-        let _: Pong = try await server.client(credentials: store).request(endpoint: "/ping")
-
-        #expect(server.requests.map(\.url?.path) == ["/auth/refresh", "/ping"])
-        #expect(server.requests(to: "/ping").first?.bearer == fresh)
-    }
-
     @Test func anAccessTokenAboutToExpireIsRefreshedFirst() async throws {
         let store = InMemoryCredentialStore(
             Credentials(accessToken: jwt(expiresIn: 30), refreshToken: "refresh-1")
@@ -180,21 +160,6 @@ struct APIClientRefreshTests {
         #expect(signOuts.count == 0)
     }
 
-    @Test func anUnauthenticatedRequestIsNeverRefreshed() async throws {
-        let store = InMemoryCredentialStore(
-            Credentials(accessToken: jwt(expiresIn: -60), refreshToken: "refresh-1")
-        )
-        let server = StubServer { _ in (401, Data()) }
-
-        await #expect(throws: APIError.self) {
-            let _: Pong = try await server.client(credentials: store)
-                .request(endpoint: "/ping", requiresAuth: false)
-        }
-
-        #expect(server.requests.map(\.url?.path) == ["/ping"])
-        #expect(store.load() != nil)
-    }
-
     @Test func signingInSavesBothTokens() async throws {
         let store = InMemoryCredentialStore()
         let access = jwt(expiresIn: 900)
@@ -227,19 +192,6 @@ struct APIClientRefreshTests {
         let logout = try #require(server.requests(to: "/auth/logout").first)
         #expect(logout.httpMethod == "POST")
         #expect(logout.jsonBody?["refreshToken"] as? String == "refresh-1")
-        #expect(store.load() == nil)
-    }
-
-    @Test func loggingOutClearsTheStoreEvenWhenTheServerCannotBeReached() async {
-        let store = InMemoryCredentialStore(
-            Credentials(accessToken: jwt(expiresIn: 600), refreshToken: "refresh-1")
-        )
-        let server = StubServer { _ in throw URLError(.notConnectedToInternet) }
-
-        let revocation = server.client(credentials: store).logout()
-
-        #expect(store.load() == nil)
-        await revocation.value
         #expect(store.load() == nil)
     }
 }

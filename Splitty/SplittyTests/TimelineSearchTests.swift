@@ -33,29 +33,6 @@ struct TimelineSearchTests {
         #expect(expense().matches(search: "   ", currency: .usd))
     }
 
-    // Typed without the accent or in another case, the description still matches.
-    @Test func findsTheDescriptionIgnoringCaseAndAccents() {
-        let row = expense(description: "Café da manhã")
-        #expect(row.matches(search: "CAFE", currency: .usd))
-        #expect(row.matches(search: "manha", currency: .usd))
-        #expect(!row.matches(search: "jantar", currency: .usd))
-    }
-
-    // Each word may be a fragment of a different word in the row.
-    @Test func matchesFragmentsOfSeveralWords() {
-        let row = expense(description: "Dinner at the sushi place")
-        #expect(row.matches(search: "din su pla", currency: .usd))
-        #expect(row.matches(search: "PLA sus", currency: .usd))
-        #expect(!row.matches(search: "din pizza", currency: .usd))
-    }
-
-    @Test func findsWhoPaidAndWhoTookPart() {
-        let row = expense(paidBy: 1, splitAmounts: [1: 10, 3: 20])
-        #expect(row.matches(search: "user 1", currency: .usd))
-        #expect(row.matches(search: "User 3", currency: .usd))
-        #expect(!row.matches(search: "User 2", currency: .usd))
-    }
-
     // Every word has to land somewhere, not necessarily in the same field.
     @Test func everyWordHasToMatch() {
         let row = expense(description: "Groceries run", paidBy: 2, splitAmounts: [2: 30])

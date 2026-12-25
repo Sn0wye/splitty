@@ -120,7 +120,7 @@ struct ExpenseRepeatDecodingTests {
         #expect(expense.recurringExpenseId == 40)
         #expect(expense.repeatFrequency == .fortnightly)
         #expect(expense.isRecurring)
-        #expect(expense.repeatFrequency?.badge == "Repeats fortnightly")
+        #expect(expense.repeatBadge == "Repeats fortnightly")
     }
 
     @Test func anExpenseEnteredByHandHasNeither() throws {
@@ -131,6 +131,7 @@ struct ExpenseRepeatDecodingTests {
             #expect(expense.recurringExpenseId == nil)
             #expect(expense.repeatFrequency == nil)
             #expect(!expense.isRecurring)
+            #expect(expense.repeatBadge == nil)
         }
     }
 

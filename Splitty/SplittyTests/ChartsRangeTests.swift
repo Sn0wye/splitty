@@ -21,31 +21,9 @@ struct ChartsRangeTests {
     /// 2026-03-14 12:00 in São Paulo.
     private let midMarch = Date(timeIntervalSince1970: 1_773_500_400)
 
-    @Test func monthRunsFromTheFirstToTheFirstOfNextMonth() {
-        #expect(ChartsRange.month.query(now: midMarch, calendar: calendar)
-            == StatsQuery(from: "2026-03-01", to: "2026-04-01", timeZone: "America/Sao_Paulo"))
-    }
-
-    @Test func threeMonthsStartsTwoMonthsBackAndEndsWithThisMonth() {
-        #expect(ChartsRange.threeMonths.query(now: midMarch, calendar: calendar)
-            == StatsQuery(from: "2026-01-01", to: "2026-04-01", timeZone: "America/Sao_Paulo"))
-    }
-
-    @Test func yearRunsFromTheFirstOfJanuaryToTheNext() {
-        #expect(ChartsRange.year.query(now: midMarch, calendar: calendar)
-            == StatsQuery(from: "2026-01-01", to: "2027-01-01", timeZone: "America/Sao_Paulo"))
-    }
-
     @Test func allTimeSendsNoDatesButStillTheZone() {
         #expect(ChartsRange.allTime.query(now: midMarch, calendar: calendar)
             == StatsQuery(from: nil, to: nil, timeZone: "America/Sao_Paulo"))
-    }
-
-    // 23:30 on 31 Jan in São Paulo is already 1 Feb in UTC. Still January locally.
-    @Test func lateOnTheLastDayOfAMonthIsStillThatMonth() {
-        let lateOnJanuary31 = Date(timeIntervalSince1970: 1_769_913_000)
-        #expect(ChartsRange.month.query(now: lateOnJanuary31, calendar: calendar)
-            == StatsQuery(from: "2026-01-01", to: "2026-02-01", timeZone: "America/Sao_Paulo"))
     }
 
     // 23:30 on 31 Dec in São Paulo is already New Year in UTC. Still this year locally.

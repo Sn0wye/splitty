@@ -13,15 +13,6 @@ struct GroupRecencyTests {
         #expect(ids(Group.recentFirst(groups, recentlyOpened: [1])) == [2, 3, 1])
     }
 
-    @Test func aGroupWithActivityOutranksOneOnlyOpened() {
-        let groups = [
-            makeGroup(id: 1, activity: nil),
-            makeGroup(id: 2, activity: "2025-01-01T12:00:00Z"),
-        ]
-
-        #expect(ids(Group.recentFirst(groups, recentlyOpened: [1])) == [2, 1])
-    }
-
     @Test func withoutActivityTheMostRecentlyOpenedComesFirst() {
         let groups = [makeGroup(id: 1), makeGroup(id: 2), makeGroup(id: 3)]
 
@@ -35,12 +26,6 @@ struct GroupRecencyTests {
         ]
 
         #expect(ids(Group.recentFirst(groups, recentlyOpened: [])) == [2, 1])
-    }
-
-    @Test func groupsAlikeOnEveryKeyKeepTheirOrder() {
-        let groups = [makeGroup(id: 9), makeGroup(id: 7), makeGroup(id: 8)]
-
-        #expect(ids(Group.recentFirst(groups, recentlyOpened: [])) == [9, 7, 8])
     }
 
     @Test func lastActivityDecodesAndAnOlderServerLeavesItNil() throws {

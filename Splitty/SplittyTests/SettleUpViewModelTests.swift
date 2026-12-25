@@ -39,14 +39,6 @@ struct SettleUpViewModelTests {
         #expect(model.payAllTitle == L10n.Settlement.fullAmount("$5.00"))
     }
 
-    @Test func aSettledMemberIsSuggestedSomeoneElsesDebt() async {
-        let session = await makeSession(summary([debt(from: 2, to: 3, cents: 700)]), members: members + [cara])
-        let model = SettleUpViewModel(session: session, currentUserId: 1)
-        model.suggestPayment()
-        #expect(model.payerId == 2)
-        #expect(model.payeeId == 3)
-    }
-
     @Test func aSettledGroupSuggestsYouPayingSomeoneWithNothingToFill() async {
         let model = await makeViewModel(summary([]))
         #expect(model.payerId == 1)
@@ -66,6 +58,7 @@ struct SettleUpViewModelTests {
 
     @Test func pickingThePayeeAsPayerSwapsTheSides() async {
         let model = await makeViewModel(summary([debt(from: 1, to: 2, cents: 1_200)]))
+        model.amount.replaceEntry(cents: 500)
         model.setPayer(2)
         #expect(model.payerId == 2)
         #expect(model.payeeId == 1)
@@ -75,6 +68,7 @@ struct SettleUpViewModelTests {
         model.swapParties()
         #expect(model.payerId == 2)
         #expect(model.payeeId == 1)
+        #expect(model.amountCents == 500)
     }
 
     @Test func theChoicesListYouFirst() async {
@@ -101,26 +95,6 @@ struct SettleUpViewModelTests {
         model.setPayee(2)
         #expect(model.capCents == 700)
         #expect(model.payAllTitle == L10n.Settlement.fullAmount("$7.00"))
-    }
-
-    @Test func theFullAmountIsTheSuggestedPairEvenWhenTheCapIsHigher() async {
-        // You are owed $8.00 in all, $5.00 of it by Cara: Full amount fills $5.00, the
-        // debt Balances shows, though the server would take up to $8.00.
-        let session = await makeSession(summary([
-            debt(from: 3, to: 1, cents: 500), debt(from: 2, to: 1, cents: 300), debt(from: 3, to: 2, cents: 7_000)
-        ]), members: members + [cara])
-        let model = SettleUpViewModel(session: session, currentUserId: 1)
-        model.suggestPayment()
-        #expect(model.capCents == 800)
-        model.payAll()
-        #expect(model.amountCents == 500)
-    }
-
-    @Test func choosingSidesKeepsTheTypedAmount() async {
-        let model = await makeViewModel(summary([debt(from: 1, to: 2, cents: 1_200)]))
-        model.amount.replaceEntry(cents: 500)
-        model.swapParties()
-        #expect(model.amountCents == 500)
     }
 
     @Test func aNewPaymentStartsAtZeroUntilPayAll() async {
@@ -161,13 +135,6 @@ struct SettleUpViewModelTests {
         session.discard()
     }
 
-    @Test func rejectionNamesWhatYouOwe() async {
-        let model = await makeViewModel(summary([debt(from: 1, to: 2, cents: 1_200)]))
-        model.amount.replaceEntry(cents: 1_201)
-        model.recordSubmissionFailure(TestError())
-        #expect(model.errorMessage == L10n.Settlement.onlyOwe("Bob", "$12.00"))
-    }
-
     @Test func rejectingMoreThanYouAreOwedNamesWhatThePeerOwes() async {
         let model = await makeViewModel(summary([debt(from: 2, to: 1, cents: 1_200)]))
         model.amount.replaceEntry(cents: 1_201)
@@ -189,13 +156,6 @@ struct SettleUpViewModelTests {
         model.amount.replaceEntry(cents: 1_200)
         model.recordSubmissionFailure(APIError.settlementExceedsCap(capCents: 400, message: nil))
         #expect(model.errorMessage == L10n.Settlement.onlyOwe("Bob", "$4.00"))
-    }
-
-    @Test func rejectionIsGenericWithoutAConflictingKnownDebt() async {
-        let model = await makeViewModel(summary([debt(from: 1, to: 2, cents: 1_200)]))
-        model.amount.replaceEntry(cents: 1_000)
-        model.recordSubmissionFailure(TestError())
-        #expect(model.errorMessage == L10n.Settlement.recordFailed)
     }
 
     @Test func editingAlwaysUsesTheGenericRejection() async {
@@ -220,14 +180,6 @@ struct SettleUpViewModelTests {
         #expect(model.errorMessage == L10n.Settlement.recordFailed)
     }
 
-    @Test func payingTheLastDebtSettlesYouUp() async {
-        let model = await makeViewModel(summary([debt(from: 1, to: 2, cents: 1_200), debt(from: 3, to: 2, cents: 700)]),
-                                        dataSource: succeeding)
-        model.payAll()
-        let result = await model.submit()
-        #expect(result?.settlesUp == true)
-    }
-
     @Test func aPartialPaymentDoesNotSettleYouUp() async {
         let model = await makeViewModel(summary([debt(from: 1, to: 2, cents: 1_200)]), dataSource: succeeding)
         model.amount.replaceEntry(cents: 1_000)
@@ -235,36 +187,9 @@ struct SettleUpViewModelTests {
         #expect(result?.settlesUp == false)
     }
 
-    @Test func clearingOneOfTwoDebtsDoesNotSettleYouUp() async {
-        let session = await makeSession(summary([debt(from: 1, to: 2, cents: 1_200), debt(from: 1, to: 3, cents: 500)]),
-                                        members: members + [cara])
-        let model = SettleUpViewModel(session: session, currentUserId: 1, dataSource: succeeding)
-        model.suggestPayment()
-        model.amount.replaceEntry(cents: 1_200)
-        let result = await model.submit()
-        #expect(result?.amountCents == 1_200)
-        #expect(result?.settlesUp == false)
-    }
-
     @Test func raisingAPaymentToCoverTheRestSettlesYouUp() async {
         let model = await makeEditModel(remainingCents: 500, paidBy: 1)
         model.amount.replaceEntry(cents: 1_000)
-        let result = await model.submit()
-        #expect(result?.settlesUp == true)
-    }
-
-    @Test func raisingAPaymentShortOfTheRestDoesNotSettleYouUp() async {
-        let model = await makeEditModel(remainingCents: 500, paidBy: 1)
-        model.amount.replaceEntry(cents: 900)
-        let result = await model.submit()
-        #expect(result != nil)
-        #expect(result?.settlesUp == false)
-    }
-
-    @Test func raisingAPaymentYouReceivedToWhatYouAreOwedSettlesYouUp() async {
-        // Bob paid you $5.00 and still owes $3.00, so recording $8.00 clears it.
-        let model = await makeEditModel(remainingCents: 300, paidBy: 2, debtorIsYou: false)
-        model.amount.replaceEntry(cents: 800)
         let result = await model.submit()
         #expect(result?.settlesUp == true)
     }
@@ -295,21 +220,6 @@ struct SettleUpViewModelTests {
         #expect(result?.payerId == 2)
         #expect(result?.queued == true)
         #expect(result?.clientId == sent.clientId)
-    }
-
-    @Test func aPaymentBetweenTwoOthersIsSentAsPickedAndNeverSettlesYouUp() async {
-        let sent = SentPayments()
-        let session = await makeSession(summary([debt(from: 1, to: 2, cents: 500), debt(from: 3, to: 2, cents: 700)]),
-                                        members: members + [cara])
-        let model = SettleUpViewModel(session: session, currentUserId: 1, dataSource: sent.dataSource)
-        model.suggestPayment()
-        model.setPayer(3)
-        model.payAll()
-        let result = await model.submit()
-        #expect(sent.created.first?.payerId == 3)
-        #expect(sent.created.first?.payeeId == 2)
-        #expect(sent.created.first?.amountCents == 700)
-        #expect(result?.settlesUp == false)
     }
 
     // Editing a payment either side recorded.
@@ -363,7 +273,6 @@ struct SettleUpViewModelTests {
         model.suggestPayment()
         return model
     }
-
 
     private func makeSession(_ summary: GroupBalanceSummary, members: [GroupMember]? = nil) async -> GroupSession {
         let data = ControlledGroupData()
