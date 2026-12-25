@@ -85,7 +85,8 @@ enum Currency: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 extension EnvironmentValues {
-    /// The open group's currency, set once at the root of the group screen so the views under
-    /// it, sheets included, format in it without each one being handed the group.
+    /// The open group's currency, set at the root of the group screen so the views under it,
+    /// sheets included, format in it without each one being handed the group. A screen pushed
+    /// by `navigationDestination` does not inherit it and is given it again where it is pushed.
     @Entry var currency: Currency = .usd
 }
