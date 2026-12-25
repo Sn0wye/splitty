@@ -719,8 +719,9 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   `RecurringProjection` works out what a "this and following" write does to the later rows and
   the plans. An edit sends only the field groups the member changed (money, description,
   category, date). A `version_conflict` over other groups is resent against the newer row on
-  its own; over the same group, or an edit of a deleted row, the write keeps a problem and
-  waits in **Unsent changes** for the member. That sheet opens from the group and, for every
+  its own; over the same group, or a write whose row someone deleted, the write keeps a problem and
+  waits in **Unsent changes** for the member. `Outbox.saveAsNew` records a deleted row again under
+  a new `clientId`, with the changes queued behind it and its repeats. That sheet opens from the group and, for every
   group and the profile, from the groups list. A leave or removal refused for an outstanding
   balance brings the group or the member back with a notice there. A refusal on a write's first send is shown where
   it was made, as before. While writes are queued the header net and the debts are an
