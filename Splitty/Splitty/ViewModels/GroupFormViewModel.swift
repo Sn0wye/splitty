@@ -51,16 +51,18 @@ class GroupFormViewModel: ObservableObject {
     var title: String { isEditing ? L10n.GroupSettings.editGroup : L10n.Groups.newGroup }
     
     var canSave: Bool {
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSaving
+        !TextLimit.cleaned(name).isEmpty && nameMessage == nil && descriptionMessage == nil && !isSaving
     }
+
+    var nameMessage: String? { TextLimit.groupName.message(for: name) }
+    var descriptionMessage: String? { TextLimit.groupDescription.message(for: description) }
     
     /// Returns the saved group id on success, nil on failure. The id of a new group the server
     /// has not answered for is a local one.
     func save() async -> Int? {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return nil }
-        
-        let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canSave else { return nil }
+        let trimmedName = TextLimit.cleaned(name)
+        let trimmedDescription = TextLimit.cleaned(description)
         
         isSaving = true
         errorMessage = nil

@@ -30,7 +30,7 @@ struct ExpenseDetailsStep: View {
         ScrollView {
             VStack(spacing: 12) {
                 descriptionRow
-                if let message = viewModel.descriptionRequiredMessage {
+                if let message = viewModel.descriptionMessage {
                     Text(message)
                         .font(.subheadline)
                         .foregroundStyle(.red)
@@ -150,7 +150,7 @@ struct ExpenseDetailsStep: View {
         .padding(.vertical, 12)
         .background(Color.expenseForeground.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
         .overlay {
-            if viewModel.descriptionRequiredMessage != nil {
+            if viewModel.descriptionMessage != nil {
                 RoundedRectangle(cornerRadius: 14).stroke(.red, lineWidth: 1)
             }
         }

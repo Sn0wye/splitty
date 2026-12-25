@@ -29,13 +29,10 @@ struct ProfileDataSource {
 
 @MainActor
 final class ProfileViewModel: ObservableObject {
-    static let nameLimit = 60
-
     @Published var name: String {
         didSet {
-            if name.count > Self.nameLimit {
-                name = String(name.prefix(Self.nameLimit))
-            }
+            let fitting = TextLimit.profileName.fitting(name)
+            if fitting != name { name = fitting }
         }
     }
     @Published private(set) var user: User
@@ -65,10 +62,10 @@ final class ProfileViewModel: ObservableObject {
     }
 
     var trimmedName: String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
+        TextLimit.cleaned(name)
     }
 
-    var nameLength: Int { name.count }
+    var nameLength: Int { name.unicodeScalars.count }
 
     var hasUnsavedChanges: Bool {
         trimmedName != savedName
@@ -76,6 +73,8 @@ final class ProfileViewModel: ObservableObject {
 
     var canSave: Bool {
         !isBusy && !trimmedName.isEmpty && trimmedName != savedName
+            // What the server calls a deleted account, and keeps for them.
+            && trimmedName != MemberDisplay.tombstoneName
     }
 
     var canRetryUpload: Bool {

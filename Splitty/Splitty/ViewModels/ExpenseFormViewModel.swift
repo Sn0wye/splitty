@@ -263,16 +263,18 @@ class ExpenseFormViewModel: ObservableObject {
     /// on server state — is left to the server's `400`, rendered inline.
     var canSave: Bool {
         !isSaving
-            && !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !TextLimit.cleaned(description).isEmpty
+            && TextLimit.expenseDescription.allows(description)
             && configuration.blockingReason(totalCents: totalCents) == nil
             && repeatDateMessage == nil
             && repeatEndMessage == nil
     }
 
-    var descriptionRequiredMessage: String? {
-        hasAttemptedSave && description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// A missing description is said only once Save was tried; one too long, at once.
+    var descriptionMessage: String? {
+        hasAttemptedSave && TextLimit.cleaned(description).isEmpty
             ? L10n.Expense.descriptionRequired
-            : nil
+            : TextLimit.expenseDescription.message(for: description)
     }
 
     func attemptSave() -> Bool {
@@ -423,7 +425,7 @@ class ExpenseFormViewModel: ObservableObject {
     func save(scope: ExpenseScope? = nil) async -> GroupMoneyWrite? {
         guard canSave else { return nil }
 
-        let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDescription = TextLimit.cleaned(description)
         let total = totalCents
 
         isSaving = true

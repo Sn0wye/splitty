@@ -110,7 +110,7 @@ struct ProfileView: View {
                 }
 
                 if isNameFocused {
-                    Text("\(viewModel.nameLength)/\(ProfileViewModel.nameLimit)")
+                    Text("\(viewModel.nameLength)/\(TextLimit.profileName.count)")
                         .foregroundStyle(Color("muted-foreground"))
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .font(.footnote)
