@@ -6,12 +6,25 @@ namespace Splitty.Service;
 /// One day a recurring expense has added an expense for, and the expense now in it, or null
 /// when that expense was deleted on its own.
 /// </summary>
-internal sealed class RecurringPlace(DateTime due)
+internal sealed class RecurringPlace(DateTime due, DateOnly day)
 {
     /// The instant it came due: local midnight in the zone the recurring expense had then.
     public DateTime Due { get; } = due;
 
+    /// The day it came due on in that zone, which can be another day in the zone it has now.
+    public DateOnly Day { get; } = day;
+
     public Expense? Expense { get; set; }
+
+    /// <summary>
+    /// Whether <paramref name="date"/> is still in this place's day, rather than one a member
+    /// moved its expense to. A place after the start is computed in the zone the recurring
+    /// expense has now, and an expense added before that zone was given is midnight of the same
+    /// day in another one.
+    /// </summary>
+    public bool Holds(DateTime date, TimeZoneInfo zone) =>
+        (Due <= date && date < Due.AddDays(1))
+        || (date.Ticks % TimeSpan.FromMinutes(15).Ticks == 0 && LocalCalendar.DayStartingAt(date, zone) == Day);
 }
 
 internal static class RecurringPlaces
@@ -34,14 +47,19 @@ internal static class RecurringPlaces
         var start = LocalCalendar.MidnightUtc(recurring.StartDate, zone);
         var fromStart = RecurringDueDays
             .DueDaysBetween(recurring.StartDate, recurring.Frequency, recurring.StartDate, recurring.AddedThrough)
-            .Select(day => LocalCalendar.MidnightUtc(day, zone));
+            .Select(day => new RecurringPlace(LocalCalendar.MidnightUtc(day, zone), day));
 
         // Nothing was recorded for one restarted before the column existed. The expenses still
-        // there are the places it can know of.
-        var earlier = recurring.EarlierPlaces
-            ?? expenses.Select(a => a.Date).Where(date => date < start).Distinct();
+        // there are the places it can know of. Their dates need not be midnights.
+        var earlier = recurring.EarlierPlaces?.Select(due => new RecurringPlace(due, LocalCalendar.DayStartingAt(due, zone)))
+            ?? expenses.Select(a => a.Date).Where(date => date < start).Distinct()
+                .Select(date => new RecurringPlace(date, LocalCalendar.DayOf(date, zone)));
 
-        var places = earlier.Append(start).Concat(fromStart).Order().Select(due => new RecurringPlace(due)).ToList();
+        var places = earlier
+            .Append(new RecurringPlace(start, recurring.StartDate))
+            .Concat(fromStart)
+            .OrderBy(p => p.Due)
+            .ToList();
         var moved = new List<(Expense Expense, DateTime Date)>();
 
         foreach (var expense in expenses)

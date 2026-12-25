@@ -370,7 +370,102 @@ public sealed class FollowingEditTests : IDisposable
         await AssertRowsAsync(group, [new(2030, 8, 31), new(2030, 9, 30), new(2030, 10, 7), new(2030, 10, 14)]);
     }
 
+    // From a zone other than the one the expenses were added in.
+
+    // Each expense is stored as midnight in the zone it was added in, which can be another day
+    // in the zone a later edit gave the recurring expense.
+    [Theory]
+    [InlineData("UTC", "America/Sao_Paulo")]
+    [InlineData("UTC", "Asia/Tokyo")]
+    [InlineData("America/Sao_Paulo", "Asia/Tokyo")]
+    [InlineData("Asia/Tokyo", "America/Sao_Paulo")]
+    [InlineData("Asia/Tokyo", "UTC")]
+    [InlineData("Asia/Kolkata", "Europe/London")]
+    [InlineData("Pacific/Honolulu", "Pacific/Auckland")]
+    [InlineData("Pacific/Auckland", "Pacific/Honolulu")]
+    public async Task An_edit_from_before_a_zone_change_keeps_every_day(string home, string away)
+    {
+        // Late in the evening at home, which is already the next day further east.
+        var group = await WeeklyInAsync(home, new TimeOnly(23, 30));
+        var before = await RowsAsync(group);
+        Assert.Equal([Jan15, Jan22, Jan29, Feb5], before.Select(e => DayIn(home, e)));
+
+        await EditFollowingAsync(group, before[2], new { timeZone = away });
+
+        // What the app sends when only the description changed: the date as it read it.
+        foreach (var edited in new[] { before[1], before[1], before[0], before[0] })
+        {
+            var read = Assert.Single(await RowsAsync(group), e => Id(e) == Id(edited));
+            await EditFollowingAsync(group, read, new
+            {
+                description = "Flat",
+                date = read.GetProperty("date").GetDateTime(),
+                repeat = "weekly",
+                timeZone = away
+            });
+            await group.OpenAsync();
+
+            var after = await RowsAsync(group);
+            Assert.Equal(before.Select(Id), after.Select(Id));
+            var from = after.FindIndex(e => Id(e) == Id(edited));
+            Assert.Equal(new[] { Jan15, Jan22, Jan29, Feb5 }[from..], after[from..].Select(e => DayIn(away, e)));
+            Assert.Equal("2030-02-12", await NextDueAsync(group));
+        }
+    }
+
+    [Theory]
+    [InlineData("America/Sao_Paulo")]
+    [InlineData("Asia/Tokyo")]
+    public async Task An_edit_from_before_a_zone_change_keeps_the_31st(string away)
+    {
+        var group = await RepeatingAsync("monthly", new(2030, 8, 31), new(2030, 12, 1));
+        var before = await RowsAsync(group);
+
+        // From a day a shorter month cut short, so the start stays on 31 August.
+        await EditFollowingAsync(group, before[3], new { timeZone = away });
+        await EditFollowingAsync(group, before[1], new { description = "Flat", timeZone = away });
+        await group.OpenAsync();
+
+        var after = await RowsAsync(group);
+        Assert.Equal(before.Select(Id), after.Select(Id));
+        Assert.Equal([new(2030, 9, 30), new(2030, 10, 31), new(2030, 11, 30)], after[1..].Select(e => DayIn(away, e)));
+        Assert.Equal("2030-12-31", await NextDueAsync(group));
+    }
+
+    // A day the member chose still wins after a zone change.
+    [Fact]
+    public async Task An_expense_moved_on_its_own_after_a_zone_change_starts_the_places_after_it()
+    {
+        const string away = "America/Sao_Paulo";
+        var group = await WeeklyInAsync("UTC", new TimeOnly(12, 0));
+        var before = await RowsAsync(group);
+        await EditFollowingAsync(group, before[2], new { timeZone = away });
+        // The 21st at 20:15 in São Paulo, a day before its place.
+        (await group.Owner.UpdateExpenseAsync(group.Id, Id(before[1]),
+            new { date = new DateTime(2030, 1, 21, 23, 15, 40, DateTimeKind.Utc) })).EnsureSuccessStatusCode();
+
+        await EditFollowingAsync(group, before[1], new { description = "Flat", timeZone = away });
+
+        Assert.Equal(
+            [new(2030, 1, 21), new(2030, 1, 28), new(2030, 2, 4)],
+            (await RowsAsync(group))[1..].Select(e => DayIn(away, e)));
+    }
+
     // Helpers.
+
+    /// A weekly rent in <paramref name="zone"/> from <paramref name="time"/> on 15 January there,
+    /// with the group opened on 5 February at that time.
+    private async Task<GroupFixture> WeeklyInAsync(string zone, TimeOnly time)
+    {
+        var home = TimeZoneInfo.FindSystemTimeZoneById(zone);
+        var start = TimeZoneInfo.ConvertTimeToUtc(Jan15.ToDateTime(time), home);
+        _factory.Clock.Set(new DateTimeOffset(start, TimeSpan.Zero));
+        var group = await GroupFixture.CreateAsync(_factory);
+        await group.CreateRecurringAsync("weekly", start, zone);
+        _factory.Clock.Set(new DateTimeOffset(start, TimeSpan.Zero).AddDays(21));
+        await group.OpenAsync();
+        return group;
+    }
 
     /// A rent in UTC from noon on <paramref name="start"/>, with the group opened at noon on
     /// <paramref name="through"/>.

@@ -238,7 +238,9 @@ because its installments are numbered from it. Creating one
 adds its first expense at once, on the start date; after that, nothing is added before it is
 due. Each added expense is a normal expense. It comes due at local midnight in the zone it
 was created in, or the zone sent with its latest "this and following" edit; a new zone keeps
-that expense and the following ones on their days, and earlier ones keep their dates.
+that expense and the following ones on their days, and earlier ones keep their dates. A later
+edit from one of those earlier ones starts from the day it came due on, whatever day its date
+is in the new zone.
 Editing or deleting one asks whether the change applies to that expense only, or to it and
 every one after it. Participants are fixed: someone who joins later is not included until
 the recurring expense is edited. It ends when its payer or anyone in its split leaves, is

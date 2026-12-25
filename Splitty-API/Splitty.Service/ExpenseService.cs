@@ -382,7 +382,8 @@ public class ExpenseService(
     /// An expense it added is stored as local midnight of its day in its zone. A new zone
     /// keeps this expense and the later ones on their days and moves them to that midnight,
     /// so a later edit made from the new zone reads the same days. Earlier expenses are not
-    /// part of the edit and keep their dates.
+    /// part of the edit and keep their dates. An edit made from one of those later takes the
+    /// day it came due on, not the day its date is in the new zone.
     ///
     /// The end is an absolute day and stays put when the start moves; <paramref name="end"/>
     /// replaces it when given. A place after the end is dropped like one not due yet.
@@ -398,13 +399,19 @@ public class ExpenseService(
     {
         var oldZone = TimeZoneInfo.FindSystemTimeZoneById(recurring.TimeZone);
         var zone = newZone ?? oldZone;
-        var originalDay = LocalCalendar.DayOf(originalDate, oldZone);
 
         // Read under the old values, before the edit moved this expense.
         var places = RecurringPlaces.Of(
             recurring,
             added.Select(e => (e, e.Id == expense.Id ? originalDate : DateOf(e))));
         var following = places.Where(p => p.Due > originalDate && p.Expense?.Id != expense.Id).ToList();
+
+        // The day it came due on, which the zone may since have changed under. One moved off it
+        // on its own is on the day it was moved to.
+        var ownPlace = places.Find(p => p.Expense?.Id == expense.Id);
+        var originalDay = ownPlace is not null && ownPlace.Holds(originalDate, oldZone)
+            ? ownPlace.Day
+            : LocalCalendar.DayOf(originalDate, oldZone);
 
         // Clients resend the date they were given, so only a different instant is a pick, and
         // a pick is the day the member chose where they are: the zone they sent. An unchanged
@@ -436,7 +443,8 @@ public class ExpenseService(
         recurring.EndsOn = endsOn;
         recurring.UpdatedAt = DateTime.UtcNow;
 
-        if (zone.Id != oldZone.Id)
+        // Also when an earlier edit gave the zone, and this expense was not part of that one.
+        if (zone.Id != oldZone.Id || LocalCalendar.DayOf(DateOf(expense), zone) != startDay)
         {
             expense.Date = LocalCalendar.MidnightUtc(startDay, zone);
             recurring.TimeZone = zone.Id;

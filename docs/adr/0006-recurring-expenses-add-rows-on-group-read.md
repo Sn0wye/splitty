@@ -54,6 +54,11 @@ doing, not the member's, so an edit from there that changes neither the date nor
 leaves the start where it was, and October goes back to the 31st. A date the member picks always
 becomes the start, and a new frequency counts from the day the edited expense is on.
 
+An added expense is stored as local midnight in the zone the recurring expense had then, which
+can be another day in the zone it has now. An edit from such an expense uses the day it came due
+on. Its zone is not stored, but the hour of the instant tells the day. Only zones on either side
+of the date line share an hour, and there `LocalCalendar.DayStartingAt` picks one.
+
 A recurring expense with an end adds no day after it, and a following edit drops a place
 after the end the same way. When it has added its last due day it is finished, not deleted:
 its installments are numbered by counting the rows linked to it, so the row must stay.
