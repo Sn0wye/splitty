@@ -112,11 +112,7 @@ public class ExpenseService(
 
         if (scope == ExpenseScope.Following)
         {
-            var recurringExpenseId = RecurringExpenseIdOrThrow(expense);
-            var later = await expenseRepository.GetAddedAfterAsync(recurringExpenseId, DateOf(expense));
-            var recurring = await recurringExpenseRepository.GetForUpdateAsync(recurringExpenseId);
-
-            await expenseRepository.SaveFollowingAsync(later.Append(expense), recurring);
+            await DeleteFollowingAsync(expense, RecurringExpenseIdOrThrow(expense));
         }
         else
         {
@@ -126,6 +122,45 @@ public class ExpenseService(
         }
 
         await groupLedger.RequestRecomputationAsync(groupId);
+    }
+
+    /// <summary>
+    /// Deletes <paramref name="expense"/>, every one after it, and the recurring expense. A
+    /// write that lands between the read and the save makes the save fail whole, and a delete
+    /// wins over any edit (docs/adr/0008-offline-writes.md), so it is done again on the rows as
+    /// they are now. What follows stays what followed when this was asked: an expense moved
+    /// meanwhile is still deleted, and one that was before <paramref name="expense"/> is not.
+    /// </summary>
+    private async Task DeleteFollowingAsync(Expense expense, int recurringExpenseId)
+    {
+        const int maxAttempts = 10;
+
+        var expenseId = expense.Id;
+        var from = DateOf(expense);
+        Expense? current = expense;
+        List<int> following = [];
+
+        for (var attempt = 1; ; attempt++)
+        {
+            var later = await expenseRepository.GetAddedAfterAsync(recurringExpenseId, from, following);
+            var recurring = await recurringExpenseRepository.GetForUpdateAsync(recurringExpenseId);
+
+            // Moved past the others meanwhile, it would be listed twice.
+            later.RemoveAll(e => e.Id == expenseId);
+            following = later.Select(e => e.Id).ToList();
+
+            try
+            {
+                await expenseRepository.SaveFollowingAsync(
+                    current is null ? later : later.Append(current), recurring);
+                return;
+            }
+            // Each failure means another write got through, so this ends once they stop.
+            catch (ConcurrentEditException) when (attempt < maxAttempts)
+            {
+                current = await expenseRepository.GetForUpdateAsync(expenseId);
+            }
+        }
     }
     
     public async Task<ExpenseResponse> UpdateAsync(UpdateExpenseDTO dto, int userId)

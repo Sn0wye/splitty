@@ -86,11 +86,16 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
         }
     }
 
-    public Task<List<Expense>> GetAddedAfterAsync(int recurringExpenseId, DateTime after) =>
-        context.Expense
+    public Task<List<Expense>> GetAddedAfterAsync(int recurringExpenseId, DateTime after, List<int>? orIds = null)
+    {
+        orIds ??= [];
+
+        return context.Expense
             .Include(e => e.Splits)
-            .Where(e => e.RecurringExpenseId == recurringExpenseId && (e.Date ?? e.CreatedAt) > after)
+            .Where(e => e.RecurringExpenseId == recurringExpenseId
+                && ((e.Date ?? e.CreatedAt) > after || orIds.Contains(e.Id)))
             .ToListAsync();
+    }
 
     public async Task SaveFollowingAsync(IEnumerable<Expense> removed, RecurringExpense? stopped)
     {
