@@ -7082,25 +7082,25 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This group was never sent to Splitty. It and everything you added to it are deleted from this iPhone."
+            "value" : "This group was never saved on Splitty. It and everything you added to it are deleted from this iPhone."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este grupo nunca se envió a Splitty. Se eliminará de este iPhone junto con todo lo que añadiste."
+            "value" : "Este grupo nunca se guardó en Splitty. Se eliminará de este iPhone junto con todo lo que añadiste."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ce groupe n’a jamais été envoyé à Splitty. Il sera supprimé de cet iPhone avec tout ce que vous y avez ajouté."
+            "value" : "Ce groupe n’a jamais été enregistré sur Splitty. Il sera supprimé de cet iPhone avec tout ce que vous y avez ajouté."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este grupo nunca foi enviado ao Splitty. Ele e tudo o que você adicionou serão excluídos deste iPhone."
+            "value" : "Este grupo nunca foi salvo no Splitty. Ele e tudo o que você adicionou serão excluídos deste iPhone."
           }
         }
       }

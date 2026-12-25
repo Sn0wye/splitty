@@ -377,7 +377,7 @@ enum L10n {
         static var unsentMessage: String {
             text(
                 "leave.unsent_message",
-                default: "This group was never sent to Splitty. It and everything you added to it are deleted from this iPhone."
+                default: "This group was never saved on Splitty. It and everything you added to it are deleted from this iPhone."
             )
         }
         static func title(_ group: String) -> String {
