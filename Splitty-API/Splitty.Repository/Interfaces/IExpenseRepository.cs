@@ -21,9 +21,10 @@ public interface IExpenseRepository
 
     /// <summary>
     /// The expenses <paramref name="recurringExpenseId"/> added that are dated after
-    /// <paramref name="after"/>, tracked, with their splits.
+    /// <paramref name="after"/>, and any of <paramref name="orIds"/> whatever their date,
+    /// tracked, with their splits.
     /// </summary>
-    Task<List<Expense>> GetAddedAfterAsync(int recurringExpenseId, DateTime after);
+    Task<List<Expense>> GetAddedAfterAsync(int recurringExpenseId, DateTime after, List<int>? orIds = null);
 
     /// <summary>
     /// Deletes <paramref name="removed"/> and <paramref name="stopped"/>, and saves every other

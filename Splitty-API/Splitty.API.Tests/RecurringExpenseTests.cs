@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Splitty.API.Tests;
 
@@ -370,6 +371,68 @@ public sealed class RecurringExpenseTests : IDisposable
         Assert.Equal(Day(2030, 1, 15), DayOf(remaining));
         Assert.Equal(JsonValueKind.Null, remaining.GetProperty("recurringExpenseId").ValueKind);
         Assert.False(await _factory.UseDbAsync(db => db.RecurringExpense.AnyAsync(r => r.GroupId == group.Id)));
+    }
+
+    // A delete wins over an edit it never saw (docs/adr/0008-offline-writes.md), and a delete
+    // of an expense already gone has nothing left to lose.
+    [Theory]
+    [InlineData("edits this expense")]
+    [InlineData("edits a later expense")]
+    [InlineData("edits this and following")]
+    [InlineData("moves this expense after the others")]
+    [InlineData("moves this expense before the first")]
+    [InlineData("moves a later expense before this one")]
+    [InlineData("deletes this expense")]
+    [InlineData("deletes a later expense")]
+    [InlineData("deletes this and following")]
+    public async Task Deleting_this_and_following_wins_when_another_member(string racing)
+    {
+        var group = await WeeklyThroughAsync(Now.AddDays(21));
+        var expenses = await group.ExpensesAsync();
+        var second = Id(ExpenseOn(expenses, Day(2030, 1, 22)));
+        var third = Id(ExpenseOn(expenses, Day(2030, 1, 29)));
+
+        // Runs after the delete has read the rows and before it writes.
+        var interceptor = new CommandInterceptor();
+        interceptor.Before(
+            command => command.CommandText.Contains("DELETE FROM \"Expense\""),
+            async () =>
+            {
+                var response = await (racing switch
+                {
+                    "edits this expense" =>
+                        group.Guest.UpdateExpenseAsync(group.Id, second, new { description = "Edited" }),
+                    "edits a later expense" =>
+                        group.Guest.UpdateExpenseAsync(group.Id, third, new { description = "Edited" }),
+                    // Moves this expense and every later one, and adds one the delete never read.
+                    "edits this and following" =>
+                        group.Guest.UpdateExpenseAsync(group.Id, second, "following",
+                            new { date = new DateTime(2030, 1, 16, 0, 0, 0, DateTimeKind.Utc) }),
+                    "moves this expense after the others" =>
+                        group.Guest.UpdateExpenseAsync(group.Id, second, new { date = new DateTime(2030, 2, 20, 0, 0, 0, DateTimeKind.Utc) }),
+                    "moves this expense before the first" =>
+                        group.Guest.UpdateExpenseAsync(group.Id, second, new { date = new DateTime(2030, 1, 10, 0, 0, 0, DateTimeKind.Utc) }),
+                    "moves a later expense before this one" =>
+                        group.Guest.UpdateExpenseAsync(group.Id, third, new { date = new DateTime(2030, 1, 20, 0, 0, 0, DateTimeKind.Utc) }),
+                    "deletes this expense" => group.Guest.DeleteExpenseAsync(group.Id, second),
+                    "deletes a later expense" => group.Guest.DeleteExpenseAsync(group.Id, third),
+                    "deletes this and following" => group.Guest.DeleteExpenseAsync(group.Id, second, "following"),
+                    _ => throw new ArgumentOutOfRangeException(nameof(racing), racing, null)
+                });
+                response.EnsureSuccessStatusCode();
+            });
+        using var host = _factory.WithInterceptor(interceptor);
+        host.Services.GetRequiredService<TestClock>().Set(Now.AddDays(21));
+
+        var deleted = await ApiClient.Create(host, group.OwnerToken).DeleteExpenseAsync(group.Id, second, "following");
+        await interceptor.Fired;
+
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        await group.OpenAsync();
+        Assert.Equal(Day(2030, 1, 15), DayOf(Assert.Single(await group.ExpensesAsync())));
+        Assert.False(await _factory.UseDbAsync(db => db.RecurringExpense.AnyAsync(r => r.GroupId == group.Id)));
+        await _factory.WaitForSettledAsync(group.Id);
+        Assert.Equal(10m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
     }
 
     [Fact]
