@@ -361,13 +361,3 @@ final class ControlledStatsData {
         held.removeValue(forKey: call)?.resume(returning: stats)
     }
 }
-
-struct GroupStatsDecodingTests {
-    // A category added by a newer server files under General rather than failing the screen.
-    @Test func anUnknownCategoryReadsAsGeneral() throws {
-        let payload = #"{"category":"space_travel","total":1,"expenseCount":1,"top":[]}"#
-        let category = try JSONDecoder().decode(CategoryStats.self, from: Data(payload.utf8))
-        #expect(category.category == .general)
-        #expect(category.totalCents == 100)
-    }
-}

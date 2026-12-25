@@ -8,7 +8,7 @@ import Foundation
 /// Group spend and one member's share over one range, per leaf category. Worked out from the
 /// rows on this device, so it works without a network and counts writes not sent yet. The
 /// figures are the ones `GET /group/{id}/stats` gives for the same rows (`GroupStatsService`).
-struct GroupStats: Codable, Equatable {
+struct GroupStats: Equatable {
     let group: SpendStats
     let mine: SpendStats
 
@@ -52,16 +52,11 @@ extension GroupStats {
     }
 }
 
-struct SpendStats: Codable, Equatable {
-    @DecodedCents var totalCents: Int
+struct SpendStats: Equatable {
+    let totalCents: Int
     let expenseCount: Int
     /// Non-zero categories only, largest first.
     let categories: [CategoryStats]
-
-    private enum CodingKeys: String, CodingKey {
-        case totalCents = "total"
-        case expenseCount, categories
-    }
 }
 
 extension SpendStats {
@@ -95,50 +90,22 @@ extension SpendStats {
     }
 }
 
-struct CategoryStats: Codable, Equatable {
+struct CategoryStats: Equatable {
     let category: ExpenseCategory
-    @DecodedCents var totalCents: Int
+    let totalCents: Int
     let expenseCount: Int
     /// This category's five largest expenses, which is enough to derive the top five
     /// overall or under any heading.
     let top: [TopExpense]
-
-    private enum CodingKeys: String, CodingKey {
-        case category
-        case totalCents = "total"
-        case expenseCount, top
-    }
-
-    init(category: ExpenseCategory, totalCents: Int, expenseCount: Int, top: [TopExpense]) {
-        self.category = category
-        _totalCents = DecodedCents(wrappedValue: totalCents)
-        self.expenseCount = expenseCount
-        self.top = top
-    }
-
-    /// A category this build does not know files under `general`, as it does on an
-    /// expense, rather than failing the whole screen.
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        category = (try? container.decode(ExpenseCategory.self, forKey: .category)) ?? .general
-        _totalCents = try container.decode(DecodedCents.self, forKey: .totalCents)
-        expenseCount = try container.decode(Int.self, forKey: .expenseCount)
-        top = try container.decode([TopExpense].self, forKey: .top)
-    }
 }
 
-struct TopExpense: Codable, Equatable {
+struct TopExpense: Equatable {
     let expenseId: Int
     let description: String
-    /// The effective date, `date ?? createdAt`, as the API serialized it.
+    /// The effective date, `date ?? createdAt`, as the row carries it.
     let date: String
     /// The full amount under group spend, the caller's split under share.
-    @DecodedCents var amountCents: Int
-
-    private enum CodingKeys: String, CodingKey {
-        case expenseId, description, date
-        case amountCents = "amount"
-    }
+    let amountCents: Int
 
     var effectiveDate: Date? { Expense.parseTimestamp(date) }
 
@@ -164,7 +131,7 @@ enum ChartsLens: CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-/// A period as the stats route takes it: local dates, `to` exclusive, read in `timeZone`.
+/// A period, as the stats route takes one: local dates, `to` exclusive, read in `timeZone`.
 struct StatsQuery: Equatable {
     let from: String?
     let to: String?

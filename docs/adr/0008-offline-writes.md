@@ -57,7 +57,9 @@ system `libsqlite3`, not a dependency). Writes go out in the order they were mad
 time. Queued writes to the same row are merged before they are sent. An edit carries the row
 it was made against, so a `version_conflict` is merged by field group (money, description,
 category, date) and resent on its own when the groups do not overlap. When they overlap, the
-member chooses. Balances shown while writes are queued are an estimate: the server's
+member chooses. (The row in that answer has `type`, `category` and `splitMode` as numbers,
+unlike every other route, so the client cannot decode it and reads the group's rows instead.)
+Balances shown while writes are queued are an estimate: the server's
 simplified debts give every member's net, each queued write adds its change, and the same
 greedy simplification runs locally.
 
