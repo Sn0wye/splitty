@@ -39,7 +39,7 @@ API ──> Service ──> Repository ──> Infrastructure (DbContext)
 | Project | Contains |
 |---|---|
 | `Splitty.API` | Controllers, `Program.cs` wiring, middleware |
-| `Splitty.Service` | Business rules, authorization decisions, read models, the group ledger and its startup recovery |
+| `Splitty.Service` | Business rules, authorization decisions, read models, the group ledger and its recovery |
 | `Splitty.Repository` | EF Core persistence, one repository per aggregate |
 | `Splitty.Infrastructure` | `ApplicationDbContext`, migrations |
 | `Splitty.Domain` | Entities only, no behavior |
@@ -52,8 +52,8 @@ one exception: `AddGroupLedger()` registers it from `Splitty.Service`, because i
 its `LedgerRepository` are `internal` and `Program.cs` cannot name them. `LedgerRepository`
 is visible only to `Splitty.Service` (`InternalsVisibleTo`), so nothing but the ledger can
 mark a group pending or clear it (see Balance recomputation). It also registers the concrete
-`GroupLedger`, because the startup recovery calls `RequeuePendingAsync`, which is not on
-`IGroupLedger`. The recovery is an `IHostedService` in `Splitty.Service`, not in
+`GroupLedger`, because the recovery calls `RequeuePendingAsync` and `RequeueLeftBehindAsync`,
+which are not on `IGroupLedger`. The recovery is a hosted service in `Splitty.Service`, not in
 `Splitty.Background`, because it needs the ledger's internal types. Services and
 repositories use **primary constructors** for injection — match that style.
 
@@ -289,7 +289,7 @@ Balances are **derived state, recomputed wholesale** — never incrementally pat
 
 One module owns this: the **group ledger** (`IGroupLedger`, `GroupLedger` in
 `Splitty.Service`). It requests recomputations, handles the queued ones, replays groups,
-reads pending state and the settlement cap, and re-requests pending groups on start. The
+reads pending state and the settlement cap, and re-requests groups left pending. The
 replay sums every expense and payment split into pairwise positions with one aggregate
 query, then `LedgerCore` — pure, keyed by any member identity — turns those into pairwise
 balances, nets, simplified debts and settlement caps. The replay inserts new pairs, updates
@@ -336,8 +336,13 @@ the generation; a group rename sets its name and description in place.
 
 **Failed replays are retried.** The ledger queues the same message again after 1 second, then
 2, 4, and so on up to 5 minutes, until it succeeds or a newer write supersedes it. The delay is
-spent outside the queue, so other groups are served meanwhile. Retries live in memory: a group
-still pending when the API stops is picked up by the next start.
+spent outside the queue, so other groups are served meanwhile.
+
+**Groups left behind are picked up.** The queue and the retries live in memory and end with
+their host. A host requests every pending group when it starts. While it runs, it looks every 30
+seconds for groups that have stayed at one pending generation since the last look, and queues
+those it has not queued itself. So a group another host left behind settles within about a
+minute. It is a message like any other, so the replay keeps its single caller (invariant 4).
 
 ## Group stats
 

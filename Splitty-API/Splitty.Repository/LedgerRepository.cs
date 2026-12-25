@@ -36,11 +36,10 @@ internal sealed class LedgerRepository(ApplicationDbContext context) : ILedgerRe
             .Select(g => g.BalancesPending)
             .FirstOrDefaultAsync(cancellationToken);
 
-    public Task<List<int>> GetPendingGroupIdsAsync(CancellationToken cancellationToken) =>
+    public Task<Dictionary<int, int>> GetPendingGenerationsAsync(CancellationToken cancellationToken) =>
         context.Group
             .Where(g => g.BalancesPending)
-            .Select(g => g.Id)
-            .ToListAsync(cancellationToken);
+            .ToDictionaryAsync(g => g.Id, g => g.BalancesPendingGeneration, cancellationToken);
 
     // Aggregated in the database, so the cost grows with pairs of members rather than with
     // the group's history.

@@ -21,7 +21,8 @@ internal interface ILedgerRepository
 
     Task<bool> IsPendingAsync(int groupId, CancellationToken cancellationToken);
 
-    Task<List<int>> GetPendingGroupIdsAsync(CancellationToken cancellationToken);
+    /// <summary>The generation of every pending group, by group id.</summary>
+    Task<Dictionary<int, int>> GetPendingGenerationsAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Per (payer, participant) pair with participant ≠ payer, the sum of absolute split
