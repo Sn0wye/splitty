@@ -71,6 +71,15 @@ public class RecurringExpense
     public DateOnly AddedThrough { get; set; }
 
     /// <summary>
+    /// When each expense added before <see cref="StartDate"/> came due, including those since
+    /// deleted on their own. A "this and following" edit moves the start and may change the
+    /// frequency and zone, so these can no longer be computed, and a later edit from an earlier
+    /// expense needs them to keep every expense in its place. Null on a recurring expense
+    /// created before this was recorded.
+    /// </summary>
+    public List<DateTime>? EarlierPlaces { get; set; }
+
+    /// <summary>
     /// The last day, in <see cref="TimeZone"/>, an installment may be due; null means it never
     /// ends. An absolute day: a "this and following" edit moves <see cref="StartDate"/> but
     /// not this. Once the last due day on or before it has been added the recurring expense
