@@ -101,10 +101,22 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
     {
         context.Expense.RemoveRange(removed);
 
-        // What it added before stays, unlinked by the foreign key's SET NULL.
-        if (stopped is not null) context.RecurringExpense.Remove(stopped);
-
         await SaveOrThrowConcurrentAsync();
+
+        if (stopped is null) return;
+
+        // Catch-up moves AddedThrough with every expense it adds, so this matches no row when it
+        // added one the caller never read. A catch-up still saving is waited for first.
+        // What it added before stays, unlinked by the foreign key's SET NULL.
+        var deleted = await context.RecurringExpense
+            .Where(r => r.Id == stopped.Id && r.AddedThrough == stopped.AddedThrough)
+            .ExecuteDeleteAsync();
+
+        if (deleted == 0)
+        {
+            context.ChangeTracker.Clear();
+            throw new ConcurrentEditException();
+        }
     }
 
     private async Task SaveOrThrowConcurrentAsync()

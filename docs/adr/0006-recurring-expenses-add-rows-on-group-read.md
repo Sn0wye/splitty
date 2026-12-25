@@ -10,7 +10,9 @@ avoided is rows created ahead of time.
 Catch-up runs on `GET group` alone because opening a group sends the group, expense, and summary
 reads in parallel. If all three triggered catch-up, each due repeat would be added three times.
 Two members opening the group in the same second can still double-add. No claim or lock guards
-that yet: add a conditional `AddedThrough` update when it shows up as a bug.
+that yet: add a conditional `AddedThrough` update when it shows up as a bug. Deleting or
+stopping "this and following" does check it: the recurring expense goes only if its
+`AddedThrough` is still the one that was read, so an expense added meanwhile is not left behind.
 
 ## Considered Options
 
