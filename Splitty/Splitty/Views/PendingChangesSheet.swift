@@ -255,17 +255,23 @@ private struct PendingChangeRow: View {
             }
 
             if !actions.isEmpty {
-                HStack(spacing: 10) {
-                    ForEach(actions) { action in
-                        Button(role: action.role, action: action.perform) {
-                            Text(action.title)
-                        }
-                        .buttonStyle(.bordered)
-                    }
+                // One under the other when a language's words are too long for one line.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { actionButtons }
+                    VStack(alignment: .leading, spacing: 8) { actionButtons }
                 }
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private var actionButtons: some View {
+        ForEach(actions) { action in
+            Button(role: action.role, action: action.perform) {
+                Text(action.title)
+            }
+            .buttonStyle(.bordered)
+        }
     }
 
     /// A payment has no text of its own to tell two versions apart by, so its day stands in.
