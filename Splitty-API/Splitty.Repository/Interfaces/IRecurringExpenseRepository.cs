@@ -13,8 +13,12 @@ public interface IRecurringExpenseRepository
     /// Tracked, with splits.
     Task<RecurringExpense?> GetForUpdateAsync(int id);
 
+    /// <summary>
     /// Inserts <paramref name="added"/> and every tracked change to the recurring expenses
-    /// that added them, in one save.
+    /// that added them, in one save. Throws <see cref="ConcurrentEditException"/>, with nothing
+    /// saved or tracked, when one of them has added an expense, been edited or been deleted
+    /// since it was read.
+    /// </summary>
     Task SaveCatchUpAsync(List<Expense> added);
 
     /// Deletes every recurring expense in the group that <paramref name="userId"/> pays for

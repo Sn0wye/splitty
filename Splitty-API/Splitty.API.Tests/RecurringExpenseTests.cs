@@ -463,31 +463,156 @@ public sealed class RecurringExpenseTests : IDisposable
         Assert.Equal(10m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
     }
 
-    // Stopping deletes the later ones too. It is an edit, so it is refused rather than redone.
-    [Fact]
-    public async Task Stopping_is_refused_when_an_expense_was_added_just_before()
+    // Stopping deletes the later ones too. It is an edit, so it is refused rather than redone,
+    // unless the expense was added before it read anything that says so.
+    [Theory]
+    [InlineData(ReadsRecurring, HttpStatusCode.OK)]
+    [InlineData(ReadsAdded, HttpStatusCode.Conflict)]
+    [InlineData("DELETE FROM \"Expense\"", HttpStatusCode.Conflict)]
+    public async Task Stopping_never_leaves_an_expense_added_just_before(string statement, HttpStatusCode answer)
     {
         var group = await WeeklyThroughAsync(Now.AddDays(21));
         var second = Id(ExpenseOn(await group.ExpensesAsync(), Day(2030, 1, 22)));
 
-        var refused = await WhileTheGroupIsOpenedAsync(group, "DELETE FROM \"Expense\"",
+        var response = await WhileTheGroupIsOpenedAsync(group, statement,
             owner => owner.UpdateExpenseAsync(group.Id, second, "following", new { repeat = "never" }));
 
-        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
-        Assert.Equal(5, (await group.ExpensesAsync()).Count);
+        Assert.Equal(answer, response.StatusCode);
+        if (answer == HttpStatusCode.Conflict)
+        {
+            Assert.Equal(5, (await group.ExpensesAsync()).Count);
+            (await group.Owner.UpdateExpenseAsync(group.Id, second, "following", new { repeat = "never" })).EnsureSuccessStatusCode();
+        }
 
-        (await group.Owner.UpdateExpenseAsync(group.Id, second, "following", new { repeat = "never" })).EnsureSuccessStatusCode();
         Assert.Equal([Day(2030, 1, 15), Day(2030, 1, 22)], (await group.ExpensesAsync()).Select(DayOf).Order());
     }
+
+    // The edit would otherwise put AddedThrough back to before the expense just added, and add
+    // it again with the new values.
+    [Theory]
+    [InlineData(ReadsRecurring, HttpStatusCode.OK)]
+    [InlineData(ReadsAdded, HttpStatusCode.Conflict)]
+    [InlineData("UPDATE \"Expense\"", HttpStatusCode.Conflict)]
+    public async Task Editing_this_and_following_never_doubles_an_expense_added_just_before(string statement, HttpStatusCode answer)
+    {
+        var group = await WeeklyThroughAsync(Now.AddDays(21));
+        var second = Id(ExpenseOn(await group.ExpensesAsync(), Day(2030, 1, 22)));
+        var edit = new { amount = 30m, splitMode = "equal", splits = Splits(group, 15m) };
+
+        var response = await WhileTheGroupIsOpenedAsync(group, statement,
+            owner => owner.UpdateExpenseAsync(group.Id, second, "following", edit));
+
+        Assert.Equal(answer, response.StatusCode);
+        if (answer == HttpStatusCode.Conflict)
+        {
+            Assert.Equal([20m, 20m, 20m, 20m, 20m], await AmountsAsync(group));
+            (await group.Owner.UpdateExpenseAsync(group.Id, second, "following", edit)).EnsureSuccessStatusCode();
+        }
+
+        Assert.Equal(
+            [Day(2030, 1, 15), Day(2030, 1, 22), Day(2030, 1, 29), Day(2030, 2, 5), Day(2030, 2, 12)],
+            (await group.ExpensesAsync()).Select(DayOf).Order());
+        Assert.Equal([20m, 30m, 30m, 30m, 30m], await AmountsAsync(group));
+        await _factory.WaitForSettledAsync(group.Id);
+        Assert.Equal(70m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
+    }
+
+    // The edit also catches up the group's other recurring expenses. Losing one of those is no
+    // reason to refuse it.
+    [Fact]
+    public async Task Editing_one_while_another_is_added_adds_the_other_once()
+    {
+        var group = await WeeklyThroughAsync(Now.AddDays(21));
+        _factory.Clock.Set(Now.AddDays(27));
+        var other = await group.CreateRecurringAsync("yearly", Now.AddDays(27).UtcDateTime);
+
+        var response = await WhileTheGroupIsOpenedAsync(group, AddsAnExpense,
+            owner => owner.UpdateExpenseAsync(group.Id, Id(other), "following", new { description = "Insurance" }));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Single(await group.ExpensesAsync(), e => DayOf(e) == Day(2030, 2, 12));
+    }
+
+    // Opening the group while something else happens to what is due.
+
+    [Fact]
+    public async Task Two_members_opening_the_group_at_once_add_a_repeat_once()
+    {
+        var group = await WeeklyThroughAsync(Now.AddDays(21));
+
+        var opened = await WhileTheGroupIsOpenedAsync(group, AddsAnExpense, owner => owner.GetGroupAsync(group.Id));
+
+        Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
+        Assert.Equal(
+            [Day(2030, 1, 15), Day(2030, 1, 22), Day(2030, 1, 29), Day(2030, 2, 5), Day(2030, 2, 12)],
+            (await group.ExpensesAsync()).Select(DayOf).Order());
+        Assert.Equal(50m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
+    }
+
+    [Theory]
+    [InlineData("deletes")]
+    [InlineData("stops")]
+    public async Task Opening_the_group_works_while_another_member(string ends)
+    {
+        var group = await WeeklyThroughAsync(Now.AddDays(21));
+        var second = Id(ExpenseOn(await group.ExpensesAsync(), Day(2030, 1, 22)));
+
+        var opened = await WhileAsync(group, AddsAnExpense,
+            guest => ends == "deletes"
+                ? guest.DeleteExpenseAsync(group.Id, second, "following")
+                : guest.UpdateExpenseAsync(group.Id, second, "following", new { repeat = "never" }),
+            owner => owner.GetGroupAsync(group.Id));
+
+        Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
+        Assert.Equal(
+            ends == "deletes" ? [Day(2030, 1, 15)] : [Day(2030, 1, 15), Day(2030, 1, 22)],
+            (await group.ExpensesAsync()).Select(DayOf).Order());
+    }
+
+    // This edit leaves AddedThrough on the day the open read, so only the edit itself tells the
+    // open that what it is about to add is no longer due.
+    [Fact]
+    public async Task Opening_the_group_adds_nothing_an_edit_has_just_made_not_due()
+    {
+        var group = await WeeklyThroughAsync(Now.AddDays(21));
+        var last = Id(ExpenseOn(await group.ExpensesAsync(), Day(2030, 2, 5)));
+
+        var opened = await WhileAsync(group, AddsAnExpense,
+            guest => guest.UpdateExpenseAsync(group.Id, last, "following", new { repeat = "monthly" }),
+            owner => owner.GetGroupAsync(group.Id));
+
+        Assert.Equal(HttpStatusCode.OK, opened.StatusCode);
+        Assert.Equal(
+            [Day(2030, 1, 15), Day(2030, 1, 22), Day(2030, 1, 29), Day(2030, 2, 5)],
+            (await group.ExpensesAsync()).Select(DayOf).Order());
+        var plan = Assert.Single((await group.Owner.ReadJsonAsync(await group.Owner.GetRecurringAsync(group.Id))).EnumerateArray());
+        Assert.Equal("2030-03-05", plan.GetProperty("nextDueOn").GetString());
+    }
+
+    // Statements a test runs another member's request just before.
+    private const string ReadsRecurring = "FROM \"RecurringExpense\"";
+    private const string ReadsAdded = "\"RecurringExpenseId\" = @";
+    private const string AddsAnExpense = "INSERT INTO \"Expense\" (";
 
     /// <summary>
     /// Sends <paramref name="write"/> a week after the group was last opened. The guest opens it,
     /// which adds the expense now due, just before the write's first <paramref name="statement"/>.
     /// </summary>
-    private async Task<HttpResponseMessage> WhileTheGroupIsOpenedAsync(
+    private Task<HttpResponseMessage> WhileTheGroupIsOpenedAsync(
         GroupFixture group,
         string statement,
-        Func<ApiClient, Task<HttpResponseMessage>> write)
+        Func<ApiClient, Task<HttpResponseMessage>> write) =>
+        WhileAsync(group, statement, guest => guest.GetGroupAsync(group.Id), write);
+
+    /// <summary>
+    /// Sends the owner's <paramref name="request"/> a week after the group was last opened, and
+    /// the guest's <paramref name="racing"/> one just before its first <paramref name="statement"/>.
+    /// </summary>
+    private async Task<HttpResponseMessage> WhileAsync(
+        GroupFixture group,
+        string statement,
+        Func<ApiClient, Task<HttpResponseMessage>> racing,
+        Func<ApiClient, Task<HttpResponseMessage>> request)
     {
         await _factory.WaitForSettledAsync(group.Id);
         _factory.Clock.Set(Now.AddDays(28));
@@ -499,9 +624,9 @@ public sealed class RecurringExpenseTests : IDisposable
         var guest = ApiClient.Create(host, group.GuestToken);
         interceptor.Before(
             command => command.CommandText.Contains(statement),
-            async () => (await guest.GetGroupAsync(group.Id)).EnsureSuccessStatusCode());
+            async () => (await racing(guest)).EnsureSuccessStatusCode());
 
-        var response = await write(ApiClient.Create(host, group.OwnerToken));
+        var response = await request(ApiClient.Create(host, group.OwnerToken));
         await interceptor.Fired;
         // The replay it asked for is queued on this host, which is about to go.
         await host.WaitForSettledAsync(group.Id);
@@ -555,6 +680,10 @@ public sealed class RecurringExpenseTests : IDisposable
         await group.OpenAsync();
         return group;
     }
+
+    /// The amounts of the group's expenses, in the order they came due.
+    private static async Task<IEnumerable<decimal>> AmountsAsync(GroupFixture group) =>
+        (await group.ExpensesAsync()).OrderBy(DayOf).Select(e => e.GetProperty("amount").GetDecimal());
 
     private static int Id(JsonElement expense) => expense.GetProperty("id").GetInt32();
 

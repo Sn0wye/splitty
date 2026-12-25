@@ -322,6 +322,7 @@ namespace Splitty.Infrastructure.Migrations
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
                     b.Property<DateOnly>("AddedThrough")
+                        .IsConcurrencyToken()
                         .HasColumnType("date");
 
                     b.Property<decimal>("Amount")
@@ -367,6 +368,7 @@ namespace Splitty.Infrastructure.Migrations
                         .HasColumnType("character varying(64)");
 
                     b.Property<DateTime>("UpdatedAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
