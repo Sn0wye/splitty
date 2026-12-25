@@ -25,7 +25,7 @@ struct PlansTests {
     // MARK: - Installments
 
     @Test func aGroupWithNothingRecurringIsEmpty() async {
-        let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource { _ in [] })
+        let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource(recurringPlans: { _ in [] }))
 
         await viewModel.load()
 
@@ -34,10 +34,10 @@ struct PlansTests {
 
     @Test func aFailedLoadSaysWhyAndTryingAgainRecovers() async {
         var fails = true
-        let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource { _ in
+        let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource(recurringPlans: { _ in
             if fails { throw APIError.networkError(URLError(.notConnectedToInternet)) }
             return [Self.phone]
-        })
+        }))
 
         await viewModel.load()
         guard case .failed(let failure) = viewModel.installments else {
@@ -53,10 +53,52 @@ struct PlansTests {
 
     @Test func reloadingKeepsTheListUntilTheAnswerArrives() async {
         var answer = [Self.phone, Self.rent]
-        let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource { $0 == 5 ? answer : [] })
+        let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource(recurringPlans: { $0 == 5 ? answer : [] }))
         await viewModel.load()
 
         answer = [Self.rent]
+        await viewModel.load()
+
+        #expect(viewModel.installments == .loaded([Self.rent]))
+    }
+
+    // MARK: - Without a network
+
+    @Test func theLastAnswerIsKeptAndShownWhenALaterReadFails() async {
+        let cache = GroupCache(store: LocalStore(url: nil), userId: 1)
+        var fails = false
+        func makeViewModel() -> PlansViewModel {
+            PlansViewModel(groupId: 5, dataSource: PlansDataSource(
+                recurringPlans: { _ in
+                    if fails { throw APIError.networkError(URLError(.notConnectedToInternet)) }
+                    return [Self.phone]
+                },
+                saved: { cache.plans(groupId: $0) },
+                save: { cache.save($1, groupId: $0) }
+            ))
+        }
+        let online = makeViewModel()
+        await online.load()
+        #expect(online.savedAt == nil)
+
+        fails = true
+        let relaunched = makeViewModel()
+        await relaunched.load()
+
+        #expect(relaunched.installments == .loaded([Self.phone]))
+        #expect(relaunched.savedAt != nil)
+    }
+
+    @Test func aQueuedDeleteTakesItsPlanOffTheScreen() async {
+        var row = TestExpense.make(id: 3, paidBy: 1, amount: 100, splitAmounts: [1: 100], date: "2030-04-15T12:00:00Z")
+        row.recurringExpenseId = Self.phone.id
+        let write = PendingWrite(id: UUID(), groupId: 5, action: .deleteFollowing(base: row, later: []))
+        let viewModel = PlansViewModel(groupId: 5, dataSource: PlansDataSource(
+            recurringPlans: { _ in throw APIError.networkError(URLError(.notConnectedToInternet)) },
+            saved: { _ in PlansSnapshot(plans: [Self.phone, Self.rent], savedAt: Date()) },
+            queued: { _ in [write] }
+        ))
+
         await viewModel.load()
 
         #expect(viewModel.installments == .loaded([Self.rent]))

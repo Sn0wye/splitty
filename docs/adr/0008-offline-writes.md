@@ -105,11 +105,44 @@ system `libsqlite3`, not a dependency). Writes go out in the order they were mad
 time. Queued writes to the same row are merged before they are sent. An edit carries the row
 it was made against, so a `version_conflict` is merged by field group (money, description,
 category, date) and resent on its own when the groups do not overlap. When they overlap, the
-member chooses. Balances shown while writes are queued are an estimate: the server's
+member chooses. (The row in that answer has `type`, `category` and `splitMode` as numbers,
+unlike every other route, so the client cannot decode it and reads the group's rows instead.)
+Balances shown while writes are queued are an estimate: the server's
 simplified debts give every member's net, each queued write adds its change, and the same
-greedy simplification runs locally. Writes that cannot be queued safely stay online-only:
-anything that repeats (a repeating expense may not start before today), group and membership
-changes, invites, and profile changes.
+greedy simplification runs locally.
+
+A write may only take a later one in while the server certainly does not have it. A resend is
+answered with the stored row, so a change folded into a write that had already landed would be
+lost without a word. The client therefore marks a write as possibly landed before it sends it,
+and clears that only when the failure shows the request never arrived. A later change to such
+a write's row is queued behind it instead, and is pointed at the stored id and version once
+the first one is answered.
+
+**A "this and following" write is queued with what it does here.** The queue keeps the later
+rows as they were and as they will be, worked out on the device the way `RestartFrom` does, so
+the timeline, Plans, Charts and the balance estimate follow at once. The server still works
+out its own list; an expense that becomes due under new days shows up only after the sync.
+Three rules go with it:
+
+- The edit raises `Version` on every row it rewrites. The client counts that in the writes
+  queued behind it, or the member's next edit would conflict with their own. An answer more
+  than one version ahead also holds someone else's edit, so it is not counted and the next
+  write meets it as a conflict.
+- The whole edited row is copied onto the later ones, so a `version_conflict` on it is never
+  merged unseen: if another member changed any field, the member chooses.
+- Another member may have stopped the recurring expense or deleted the first row. A refused
+  edit whose row no longer repeats goes out as a plain edit. A delete answered with `404` reads
+  the group's rows: nothing left to repeat means a resend of a delete that landed, and
+  otherwise the delete carries on from the next row that repeats.
+
+**Reads.** Charts are always computed from the rows on the device, queued writes included, by
+the same rules as `GET /group/{id}/stats`. One path gives one answer with and without a
+network, where showing the server's figures online would make the numbers move when a write
+syncs. The last Plans answer and the member's own profile are kept on disk and shown until a
+read succeeds.
+
+Writes that cannot be queued safely stay online-only: creating an expense that repeats (it
+may not start before today), group and membership changes, invites, and profile changes.
 
 ## Consequences
 

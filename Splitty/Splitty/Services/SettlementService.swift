@@ -47,18 +47,19 @@ class SettlementService {
         )
     }
 
-    /// A nil date leaves the stored date unchanged.
-    func updateSettlement(
-        groupId: Int,
-        expenseId: Int,
-        amountCents: Int,
-        date: Date? = nil
-    ) async throws {
-        var body: [String: Any] = ["amount": Money.requestValue(cents: amountCents)]
-        if let date { body["date"] = ExpenseService.timestamp(from: date) }
+    /// Changes a payment's amount or date and answers with the row as stored. A nil date
+    /// leaves the stored date unchanged; the route takes an amount on every edit.
+    @discardableResult
+    func updateSettlement(_ request: SettlementUpdateRequest) async throws -> Expense {
+        var body: [String: Any] = [:]
+        if let amountCents = request.amountCents { body["amount"] = Money.requestValue(cents: amountCents) }
+        if let date = request.date { body["date"] = ExpenseService.timestamp(from: date) }
+        if let baseVersion = request.baseVersion { body["baseVersion"] = baseVersion }
+        if let opId = request.opId { body["opId"] = opId.uuidString }
+        if let currency = request.currency { body["currency"] = currency.rawValue }
 
-        let _: EmptyResponse = try await APIClient.shared.request(
-            endpoint: "/group/\(groupId)/settlements/\(expenseId)",
+        return try await APIClient.shared.request(
+            endpoint: "/group/\(request.groupId)/settlements/\(request.expenseId)",
             method: .PUT,
             body: body
         )

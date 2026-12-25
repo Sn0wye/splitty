@@ -56,8 +56,11 @@ final class GroupSession: ObservableObject {
     @Published private(set) var balancesPending = false
     @Published private(set) var latestSummary: GroupBalanceSummary?
 
-    /// Negative ids exist until an expense refetch supplies the matching server rows.
-    private var pendingPaymentIds: Set<Int> = []
+    /// The rows the server last answered with, before anything this device adds to them.
+    private var serverRows: [Expense] = []
+    /// Payments recorded through the server but not in its rows yet, under negative ids.
+    private var pendingPayments: [Expense] = []
+    private var pendingPaymentIds: Set<Int> { Set(pendingPayments.map(\.id)) }
     private var pendingRows: [Int: PendingRowWrite] = [:]
     private var hiddenDeletionIds: Set<Int> = []
     private var successfulDeletionIds: Set<Int> = []
@@ -160,6 +163,8 @@ final class GroupSession: ObservableObject {
             return
         }
         if let snapshot = cache?.snapshot(groupId: groupId) { restore(snapshot) }
+        // A group whose rows were never read still has its entry in the saved groups list.
+        if group == nil { group = cache?.groups?.groups.first { $0.id == groupId } }
         if let outbox {
             restoreQueuedWrites(from: outbox)
             outbox.objectWillChange
@@ -286,14 +291,34 @@ final class GroupSession: ObservableObject {
     func expenseFormDataSource() -> ExpenseFormDataSource {
         guard let outbox else { return .live }
         return .queued(outbox: outbox, members: members, currency: currency) { [weak self] id in
-            self?.expenses.first { $0.id == id }
+            self?.row(id)
+        } later: { [weak self] expense in
+            RecurringProjection.rows(after: expense, in: self?.expenses ?? [])
         }
     }
 
-    /// Where the settle-up sheet sends a new payment.
+    /// Where the settle-up sheet sends a new payment or an edit of one.
     func settleUpDataSource() -> SettleUpDataSource {
-        outbox.map { .queued(outbox: $0, currency: currency) } ?? .live
+        guard let outbox else { return .live }
+        return .queued(outbox: outbox, members: members, currency: currency) { [weak self] id in
+            self?.row(id)
+        }
     }
+
+    /// The plans the server's rows describe, for a group whose plans were never read.
+    func plansFromRows() -> PlansSnapshot? {
+        guard hasLoadedExpenses else { return nil }
+        return PlansSnapshot(plans: RecurringProjection.plans(in: serverRows), savedAt: savedAt ?? shownCopySavedAt ?? Date())
+    }
+
+    /// The row on screen for `id`. A row created on this device changes from its local id to
+    /// the server's while a screen may still be open on it; `row(for:)` follows it.
+    func row(_ id: Int) -> Expense? { expenses.first { $0.id == id } }
+
+    func row(for shown: Expense) -> Expense? {
+        row(shown.id) ?? shown.clientId.flatMap { clientId in expenses.first { $0.clientId == clientId } }
+    }
+
     var currency: Currency { group?.currency ?? .usd }
 
     /// Charts only has something to chart once an expense exists, and asks for one until
@@ -330,15 +355,17 @@ final class GroupSession: ObservableObject {
             balancesPending = true
         }
         switch write {
+        case _ where queued:
+            // The outbox's own row for it is what shows.
+            break
         case .expenseCreated(let row), .expenseEdited(let row):
-            insert(row)
             pendingRows[row.id] = .expense(row)
         case .expenseEditedWithFollowing(let row):
             // Shown at once like any saved row, but not held against the refetch: the
             // edit committed with the later rows it rewrote, so the next read is current.
-            insert(row)
+            replaceServerRow(row)
             pendingRows.removeValue(forKey: row.id)
-        case .paymentRecorded(let payerId, let payeeId, let amountCents, let date, let currentUserId, let clientId, let queued):
+        case .paymentRecorded(let payerId, let payeeId, let amountCents, let date, let currentUserId, let clientId, _):
             if let payer = members.first(where: { $0.userId == payerId }),
                let payee = members.first(where: { $0.userId == payeeId }) {
                 insertPendingPayment(
@@ -347,24 +374,16 @@ final class GroupSession: ObservableObject {
                     amountCents: amountCents,
                     currentUserId: currentUserId,
                     date: date,
-                    clientId: clientId,
-                    adjustsNet: !queued
+                    clientId: clientId
                 )
             }
         case .paymentEdited(let id, let amountCents, let date):
-            if let index = expenses.firstIndex(where: { $0.id == id && $0.type == .payment }) {
-                let old = expenses[index]
-                expenses[index] = Expense(
-                    id: old.id, groupId: old.groupId, paidBy: old.paidBy,
-                    amount: Money.amount(cents: amountCents), description: old.description,
-                    type: old.type, category: old.category, splitMode: old.splitMode,
-                    date: ExpenseService.timestamp(from: date), createdAt: old.createdAt,
-                    updatedAt: old.updatedAt, paidByUser: old.paidByUser, splits: old.splits
-                )
-                groupedExpenses = Expense.groupExpensesByDate(expenses)
-                pendingRows[id] = .payment(expenses[index])
+            if let old = row(id), old.type == .payment {
+                let edit = SettlementUpdateRequest(groupId: groupId, expenseId: id, amountCents: amountCents, date: date)
+                pendingRows[id] = .payment(PendingRows.applying(edit, to: old))
             }
         }
+        publishRows()
         return beginRefresh()
     }
 
@@ -391,13 +410,10 @@ final class GroupSession: ObservableObject {
         loadGeneration += 1
     }
 
-    /// Shows a just-saved expense without waiting for the refetch. The row is real — the
-    /// server returned it — while the *balance* it feeds is not, which is what
-    /// `balancesPending` says.
-    private func insert(_ expense: Expense) {
-        expenses.removeAll { $0.id == expense.id }
-        expenses.append(expense)
-        groupedExpenses = Expense.groupExpensesByDate(expenses)
+    /// Puts a row the server returned in place of the one last read.
+    private func replaceServerRow(_ row: Expense) {
+        serverRows.removeAll { $0.id == row.id }
+        serverRows.append(row)
     }
 
     private func reloadSnapshot() async {
@@ -408,7 +424,7 @@ final class GroupSession: ObservableObject {
     private func startBackgroundWork(generation: Int) {
         startBalanceWatch()
         rowReconciliationTask?.cancel()
-        if !pendingPaymentIds.isEmpty || !pendingRows.isEmpty {
+        if !pendingPayments.isEmpty || !pendingRows.isEmpty {
             rowReconciliationTask = Task { [weak self] in
                 await self?.reconcilePendingRows(generation: generation)
             }
@@ -545,26 +561,8 @@ final class GroupSession: ObservableObject {
     /// Shows every write the outbox still holds for this group, as it was shown when it was
     /// made: a session opened later, or after a relaunch, picks up where the last one was.
     private func restoreQueuedWrites(from outbox: Outbox) {
-        for write in outbox.writes(for: groupId) {
-            queuedWriteIds.insert(write.id)
-            switch write.action {
-            case .createExpense(_, let row), .editExpense(_, _, let row):
-                insert(row)
-                pendingRows[row.id] = .expense(row)
-            case .deleteExpense(let base), .deleteSettlement(let base):
-                hiddenDeletionIds.insert(base.id)
-                expenses.removeAll { $0.id == base.id }
-                groupedExpenses = Expense.groupExpensesByDate(expenses)
-            case .settle(let draft, _):
-                guard let me = outbox.userId,
-                      let payer = members.first(where: { $0.userId == draft.payerId ?? me }),
-                      let payee = members.first(where: { $0.userId == draft.payeeId })
-                else { continue }
-                insertPendingPayment(payer: payer, payee: payee, amountCents: draft.amountCents,
-                                     currentUserId: me, date: draft.date, clientId: write.id,
-                                     adjustsNet: false)
-            }
-        }
+        queuedWriteIds = Set(outbox.writes(for: groupId).map(\.id))
+        if !queuedWriteIds.isEmpty { publishRows() }
     }
 
     /// Whether `write` is one the outbox is still holding, and if so, remembers it so its
@@ -572,26 +570,34 @@ final class GroupSession: ObservableObject {
     private func markQueued(_ write: GroupMoneyWrite) -> Bool {
         guard let outbox else { return false }
         switch write {
-        case .expenseCreated(let row), .expenseEdited(let row):
-            guard let queued = self.write(for: row) else { return false }
-            queuedWriteIds.insert(queued.id)
-            return true
+        case .expenseCreated(let row), .expenseEdited(let row), .expenseEditedWithFollowing(let row):
+            return markQueued(touching: row)
+        case .paymentEdited(let id, _, _):
+            return row(id).map(markQueued(touching:)) ?? false
         case .paymentRecorded(_, _, _, _, _, let clientId, let queued):
             guard queued, let clientId, outbox.writes.contains(where: { $0.id == clientId }) else { return false }
             queuedWriteIds.insert(clientId)
             return true
-        case .expenseEditedWithFollowing, .paymentEdited:
-            return false
         }
+    }
+
+    private func markQueued(touching row: Expense) -> Bool {
+        guard let queued = write(for: row) else { return false }
+        queuedWriteIds.insert(queued.id)
+        return true
     }
 
     private func handle(_ event: OutboxEvent) {
         let write = event.write
+        if case .changed = event {
+            if queuedWriteIds.contains(write.id) { publishRows() }
+            return
+        }
         // A write a screen was still waiting on is that screen's to report.
         guard queuedWriteIds.remove(write.id) != nil else { return }
 
         switch event {
-        case .confirmed(_, let row):
+        case .confirmed(_, let stored):
             // The server has it now but its figures may not yet: hold the estimate the
             // way a payment made online is held, until the next settled read.
             if let me = outbox?.userId, let mine = write.nets[me], mine != 0 {
@@ -600,75 +606,58 @@ final class GroupSession: ObservableObject {
             }
             needsPostWriteSettlement = true
             balancesPending = true
-            switch write.action {
-            case .createExpense(_, let local):
-                pendingRows.removeValue(forKey: local.id)
-                expenses.removeAll { $0.id == local.id }
-                if let row {
-                    insert(row)
-                    pendingRows[row.id] = .expense(row)
-                }
-            case .editExpense(_, _, let local):
-                if let row {
-                    insert(row)
-                    pendingRows[row.id] = .expense(row)
-                } else {
-                    pendingRows.removeValue(forKey: local.id)
-                }
-            case .deleteExpense(let base), .deleteSettlement(let base):
-                successfulDeletionIds.insert(base.id)
-            case .settle:
-                // The payment on screen matches the server's row by client id on the next read.
-                break
-            }
+            keep(write, stored: stored)
         case .dropped:
-            switch write.action {
-            case .createExpense(_, let local):
-                pendingRows.removeValue(forKey: local.id)
-                expenses.removeAll { $0.id == local.id }
-            case .editExpense(_, let base, let local):
-                pendingRows.removeValue(forKey: local.id)
-                switch write.problem {
-                // A delete wins: the row is not coming back, whatever is done with the edit.
-                case .deletedElsewhere: expenses.removeAll { $0.id == base.id }
-                case .conflict(let theirs): insert(theirs)
-                default: insert(base)
-                }
-            case .deleteExpense(let base), .deleteSettlement(let base):
-                hiddenDeletionIds.remove(base.id)
-                if !expenses.contains(where: { $0.id == base.id }) { insert(base) }
-            case .settle:
-                let shown = expenses.filter { $0.clientId == write.id && pendingPaymentIds.contains($0.id) }
-                for payment in shown {
-                    pendingPaymentIds.remove(payment.id)
-                    knownServerIdsAtPaymentWrite.removeValue(forKey: payment.id)
-                }
-                expenses.removeAll { row in shown.contains { $0.id == row.id } }
+            switch write.problem {
+            // A delete wins: the row is not coming back, whatever is done with the edit.
+            case .deletedElsewhere: hideDeleted([write.row.id])
+            case .conflict(let theirs): replaceServerRow(theirs)
+            default: break
             }
+        case .changed:
+            break
         }
-        groupedExpenses = Expense.groupExpensesByDate(expenses)
+        publishRows()
         beginRefresh()
     }
 
+    /// Shows what a write the server has now applied left behind, until a read returns it.
+    private func keep(_ write: PendingWrite, stored: Expense?) {
+        switch write.action {
+        case .createExpense, .editExpense:
+            if let stored { pendingRows[stored.id] = .expense(stored) }
+        case .settle, .editSettlement:
+            if let stored { pendingRows[stored.id] = .payment(stored) }
+        case .editFollowing:
+            // Not held against the read, for the reason `expenseEditedWithFollowing` is not.
+            serverRows = RecurringProjection.applying(write, to: serverRows)
+            if let stored { replaceServerRow(stored) }
+            for change in write.changes { pendingRows.removeValue(forKey: change.id) }
+        case .deleteExpense, .deleteSettlement, .deleteFollowing:
+            let left = Set(RecurringProjection.applying(write, to: serverRows).map(\.id))
+            hideDeleted(Set(serverRows.map(\.id)).subtracting(left).union(write.changes.map(\.id)))
+        }
+    }
+
+    /// Keeps rows the server has deleted off the list until a read no longer returns them.
+    private func hideDeleted(_ ids: Set<Int>) {
+        hiddenDeletionIds.formUnion(ids)
+        successfulDeletionIds.formUnion(ids)
+        for id in ids { pendingRows.removeValue(forKey: id) }
+    }
+
     private func publishExpenses(_ loadedExpenses: [Expense]) {
-        var visibleExpenses = loadedExpenses.filter { !hiddenDeletionIds.contains($0.id) }
-        let heldIds = Set(queuedWrites.filter { !$0.isDelete }.map(\.row.id))
+        serverRows = loadedExpenses
         for (id, pending) in Array(pendingRows) {
-            // A write not sent yet holds its row: the server's copy cannot match or supersede
-            // an edit it has never seen.
-            if !heldIds.contains(id),
-               let stored = loadedExpenses.first(where: { $0.id == id }),
+            if let stored = loadedExpenses.first(where: { $0.id == id }),
                pending.matches(stored) || pending.isSuperseded(by: stored) {
                 pendingRows.removeValue(forKey: id)
-            } else {
-                visibleExpenses.removeAll { $0.id == id }
-                visibleExpenses.append(pending.row)
             }
         }
         var availableRows = loadedExpenses.filter { $0.type == .payment }
-        for pending in expenses where pendingPaymentIds.contains(pending.id) {
+        pendingPayments.removeAll { pending in
             let knownIds = knownServerIdsAtPaymentWrite[pending.id] ?? []
-            if let index = availableRows.firstIndex(where: { stored in
+            guard let index = availableRows.firstIndex(where: { stored in
                 // The id it was sent under is exact; the shape below is a guess for a
                 // payment recorded without one.
                 if let clientId = pending.clientId { return stored.clientId == clientId }
@@ -678,30 +667,53 @@ final class GroupSession: ObservableObject {
                     && stored.date.flatMap(Expense.parseTimestamp)
                         == pending.date.flatMap(Expense.parseTimestamp)
                     && Set(stored.splits.map(\.userId)) == Set(pending.splits.map(\.userId))
-            }) {
-                availableRows.remove(at: index)
-                pendingPaymentIds.remove(pending.id)
-                knownServerIdsAtPaymentWrite.removeValue(forKey: pending.id)
-            } else {
-                visibleExpenses.append(pending)
-            }
+            }) else { return false }
+            availableRows.remove(at: index)
+            knownServerIdsAtPaymentWrite.removeValue(forKey: pending.id)
+            return true
         }
-        if !hasLoadedExpenses {
-            expenses = visibleExpenses
-            groupedExpenses = Expense.groupExpensesByDate(visibleExpenses)
-        } else if visibleExpenses != expenses {
-            // Rows already on screen stay put: the fresh read changes only those that
-            // differ, and new rows slide in rather than the list redrawing.
-            let grouped = Expense.groupExpensesByDate(visibleExpenses)
-            withAnimation(.snappy) {
-                expenses = visibleExpenses
-                groupedExpenses = grouped
-            }
-        }
+        publishRows()
+
         let serverIds = Set(loadedExpenses.map(\.id))
         let confirmedAbsent = successfulDeletionIds.filter { !serverIds.contains($0) }
         hiddenDeletionIds.subtract(confirmedAbsent)
         successfulDeletionIds.subtract(confirmedAbsent)
+    }
+
+    /// The timeline: the server's rows, then what it has confirmed but not returned yet, then
+    /// each write still on this device, in the order it was made.
+    private func publishRows() {
+        var rows = serverRows.filter { pendingRows[$0.id] == nil }
+        rows += pendingRows.values.map(\.row).sorted { $0.id < $1.id }
+        rows += pendingPayments
+        rows.removeAll { hiddenDeletionIds.contains($0.id) }
+        rows = queuedWrites.reduce(rows) { RecurringProjection.applying(named($1), to: $0) }
+        guard rows != expenses else { return }
+
+        let grouped = Expense.groupExpensesByDate(rows)
+        guard hasLoadedExpenses else {
+            expenses = rows
+            groupedExpenses = grouped
+            return
+        }
+        // Rows already on screen stay put: the fresh read changes only those that
+        // differ, and new rows slide in rather than the list redrawing.
+        withAnimation(.snappy) {
+            expenses = rows
+            groupedExpenses = grouped
+        }
+    }
+
+    /// `write` with its people named. A payment queued by a version that built its row without
+    /// the members carries their ids only.
+    private func named(_ write: PendingWrite) -> PendingWrite {
+        guard case .settle(let draft, let row) = write.action, row.peer?.name.isEmpty == true else { return write }
+        var write = write
+        write.action = .settle(draft, row: PendingRows.payment(
+            draft, payerId: row.paidBy, id: row.id, groupId: groupId, clientId: write.id,
+            members: members, now: write.createdAt
+        ))
+        return write
     }
 
     private func publishPerformanceScenario() {
@@ -779,7 +791,7 @@ final class GroupSession: ObservableObject {
     /// The expense endpoint may lag the settled summary and group reads.
     private func reconcilePendingRows(generation: Int) async {
         var retryIndex = 0
-        while (!pendingPaymentIds.isEmpty || !pendingRows.isEmpty), generation == loadGeneration {
+        while (!pendingPayments.isEmpty || !pendingRows.isEmpty), generation == loadGeneration {
             do {
                 let settledExpenses = try await dataSource.expenses(groupId)
                 guard generation == loadGeneration else { return }
@@ -787,7 +799,7 @@ final class GroupSession: ObservableObject {
             } catch {
                 if error.isCancellation { return }
             }
-            guard !pendingPaymentIds.isEmpty || !pendingRows.isEmpty else { return }
+            guard !pendingPayments.isEmpty || !pendingRows.isEmpty else { return }
             let delay = BalanceRefreshPolicy.retryDelays[
                 min(retryIndex, BalanceRefreshPolicy.retryDelays.count - 1)
             ]
@@ -802,7 +814,6 @@ final class GroupSession: ObservableObject {
 
     /// The settle route returns no row, so make the one piece of UI it cannot return. Its
     /// negative id keeps navigation and deletion away from a resource that does not exist.
-    @discardableResult
     private func insertPendingPayment(
         payer: GroupMember,
         payee: GroupMember,
@@ -810,9 +821,8 @@ final class GroupSession: ObservableObject {
         currentUserId: Int,
         date: Date? = nil,
         clientId: UUID? = nil,
-        adjustsNet: Bool = true,
         now: Date = Date()
-    ) -> Expense {
+    ) {
         let id = nextPendingPaymentId
         nextPendingPaymentId -= 1
         let timestamp = ExpenseService.timestamp(from: now)
@@ -843,41 +853,19 @@ final class GroupSession: ObservableObject {
             clientId: clientId
         )
 
-        pendingPaymentIds.insert(id)
         knownServerIdsAtPaymentWrite[id] = Set(expenses.filter { $0.id > 0 }.map(\.id))
-        insert(payment)
-        // A payment still on this device is counted by the outbox until it is sent. Paying
-        // raises the current user's net, being paid lowers it, and a payment between two
-        // others leaves it alone.
-        if adjustsNet {
-            let netChange = payer.userId == currentUserId ? amountCents
-                : payee.userId == currentUserId ? -amountCents : 0
-            pendingNetAdjustmentCents += netChange
-            group?.netBalanceCents += netChange
-            balancesPending = true
-        }
-        return payment
+        pendingPayments.append(payment)
+        // Paying raises the current user's net, being paid lowers it, and a payment between
+        // two others leaves it alone.
+        let netChange = payer.userId == currentUserId ? amountCents
+            : payee.userId == currentUserId ? -amountCents : 0
+        pendingNetAdjustmentCents += netChange
+        group?.netBalanceCents += netChange
+        balancesPending = true
     }
 
-    /// A queued payment the member lowered to the cap the server gave.
-    func resizeQueuedPayment(clientId: UUID, toCents cents: Int) {
-        guard let index = expenses.firstIndex(where: { $0.clientId == clientId && pendingPaymentIds.contains($0.id) }) else { return }
-        let old = expenses[index]
-        let amount = Money.amount(cents: cents)
-        expenses[index] = Expense(
-            id: old.id, groupId: old.groupId, paidBy: old.paidBy, amount: amount,
-            description: old.description, type: old.type, category: old.category, splitMode: old.splitMode,
-            date: old.date, createdAt: old.createdAt, updatedAt: old.updatedAt, paidByUser: old.paidByUser,
-            splits: old.splits.map { split in
-                ExpenseSplit(id: split.id, expenseId: split.expenseId, userId: split.userId,
-                             amount: split.userId == old.paidBy ? amount : -amount,
-                             percentage: nil, user: split.user)
-            },
-            clientId: old.clientId
-        )
-        groupedExpenses = Expense.groupExpensesByDate(expenses)
-    }
-
+    /// Whether `expense` is a payment the server recorded but has not returned yet, so there
+    /// is no row to open. One still waiting in the outbox is not: it can be changed there.
     func isPendingPayment(_ expense: Expense) -> Bool {
         pendingPaymentIds.contains(expense.id)
     }
@@ -902,44 +890,42 @@ final class GroupSession: ObservableObject {
     /// since the server deletes them with this one.
     func delete(_ expense: Expense, scope: ExpenseScope? = nil) -> Task<GroupDeleteOutcome, Never> {
         let scope = expense.isRecurring ? scope : nil
-        // A row that exists only on this device is deleted by dropping the write behind it.
-        if expense.id < 0, let outbox, let write = write(for: expense) {
+        if expense.id < 0 {
+            // A row that exists only on this device goes with the write behind it.
+            guard let outbox, let write = write(for: expense) else {
+                return Task { .failed(L10n.Errors.generic) }
+            }
             guard !outbox.isSending(write) else { return Task { .failed(L10n.Sync.stillSending) } }
-            outbox.discard(write.id)
-            return Task { .deleted }
         }
-        guard expense.id > 0 else {
-            return Task { .failed(L10n.Errors.generic) }
-        }
-        let removedIds = Set([expense.id] + (scope == .following ? laterRows(than: expense).map(\.id) : []))
-        // Kept in list order, so a failure can put every row back where it was.
-        let removed = expenses.enumerated().filter { removedIds.contains($0.element.id) }
+        let later = scope == .following ? RecurringProjection.rows(after: expense, in: expenses) : []
+        let removedIds = Set([expense.id] + later.map(\.id))
         actionErrorMessage = nil
         cancelRefresh()
         hiddenDeletionIds.formUnion(removedIds)
-        var pendingWrites: [Int: PendingRowWrite] = [:]
-        for id in removedIds {
-            pendingWrites[id] = pendingRows.removeValue(forKey: id)
-        }
-        expenses.removeAll { removedIds.contains($0.id) }
-        groupedExpenses = Expense.groupExpensesByDate(expenses)
+        publishRows()
 
         return Task { [weak self] in
             guard let self else { return .failed(L10n.Errors.generic) }
             var outcome = GroupDeleteOutcome.deleted
             do {
-                if let outbox, scope != .following {
+                if let outbox {
                     let write = PendingWrite(
                         id: UUID(),
                         groupId: groupId,
-                        action: expense.type == .payment ? .deleteSettlement(base: expense) : .deleteExpense(base: expense)
+                        action: expense.type == .payment ? .deleteSettlement(base: expense)
+                            : scope == .following ? .deleteFollowing(base: expense, later: later)
+                            : .deleteExpense(base: expense)
                     )
                     switch await outbox.submit(write) {
                     case .confirmed:
                         break
                     case .queued:
-                        // Hidden until the outbox sends it; nothing on the server moved yet.
+                        // Hidden by the outbox's write until it is sent; nothing on the
+                        // server moved yet.
+                        hiddenDeletionIds.subtract(removedIds)
                         queuedWriteIds.insert(write.id)
+                        publishRows()
+                        startBackgroundWork(generation: loadGeneration)
                         return .deleted
                     case .refused(let error):
                         throw error
@@ -955,13 +941,7 @@ final class GroupSession: ObservableObject {
             } catch {
                 if !error.isAlreadyGone {
                     hiddenDeletionIds.subtract(removedIds)
-                    pendingRows.merge(pendingWrites) { _, restored in restored }
-                    if !removed.isEmpty {
-                        for (index, row) in removed {
-                            expenses.insert(pendingWrites[row.id]?.row ?? row, at: min(index, expenses.count))
-                        }
-                        groupedExpenses = Expense.groupExpensesByDate(expenses)
-                    }
+                    publishRows()
                     if !error.isCancellation { actionErrorMessage = error.displayMessage }
                     startBackgroundWork(generation: loadGeneration)
                     return .failed(error.displayMessage)
@@ -970,22 +950,10 @@ final class GroupSession: ObservableObject {
             }
             needsPostWriteSettlement = true
             balancesPending = true
-            successfulDeletionIds.formUnion(removedIds)
+            hideDeleted(removedIds)
+            publishRows()
             beginRefresh()
             return outcome
-        }
-    }
-
-    /// The rows the same recurring expense added after `expense`, by the date each is
-    /// filed under — the same "after" the server deletes by.
-    private func laterRows(than expense: Expense) -> [Expense] {
-        guard let recurringExpenseId = expense.recurringExpenseId,
-              let date = expense.effectiveDate
-        else { return [] }
-        return expenses.filter { row in
-            row.recurringExpenseId == recurringExpenseId
-                && row.id != expense.id
-                && (row.effectiveDate.map { $0 > date } ?? false)
         }
     }
 }

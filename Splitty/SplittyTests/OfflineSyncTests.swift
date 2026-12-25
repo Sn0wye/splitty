@@ -173,15 +173,21 @@ struct LocalStoreTests {
 
 /// A server the outbox talks to, answering each call with what the test queued.
 @MainActor
-private final class FakeServer {
+final class FakeServer {
     var creates: [NewExpenseRequest] = []
     var updates: [ExpenseUpdateRequest] = []
     var deletes: [Int] = []
     var settles: [(SettleDraft, UUID)] = []
+    var settlementUpdates: [SettlementUpdateRequest] = []
+    var followingDeletes: [Int] = []
     var createAnswers: [Result<Expense, Error>] = []
     var updateAnswers: [Result<Expense, Error>] = []
     var deleteAnswers: [Error?] = []
     var settleAnswers: [Result<Expense, Error>] = []
+    var settlementUpdateAnswers: [Result<Expense, Error>] = []
+    var followingDeleteAnswers: [Error?] = []
+    /// The group's rows, for a write that has to look at what is left.
+    var rows: [Expense] = []
 
     var transport: OutboxTransport {
         OutboxTransport(
@@ -195,7 +201,16 @@ private final class FakeServer {
                 self.settles.append((draft, clientId))
                 return try self.settleAnswers.removeFirst().get()
             } },
-            deleteSettlement: { _, id in try await MainActor.run { self.deletes.append(id) } }
+            updateSettlement: { request in try await MainActor.run {
+                self.settlementUpdates.append(request)
+                return try self.settlementUpdateAnswers.removeFirst().get()
+            } },
+            deleteSettlement: { _, id in try await MainActor.run { self.deletes.append(id) } },
+            deleteFollowing: { _, id in try await MainActor.run {
+                self.followingDeletes.append(id)
+                if !self.followingDeleteAnswers.isEmpty, let error = self.followingDeleteAnswers.removeFirst() { throw error }
+            } },
+            expenses: { _ in await MainActor.run { self.rows } }
         )
     }
 }
@@ -298,6 +313,25 @@ struct OutboxTests {
         #expect(server.updates.map(\.baseVersion) == [1, 2])
         #expect(server.updates.last?.description == "Airport taxi")
         #expect(server.updates.last?.category == nil)
+    }
+
+    /// What the API answers today: it names the conflict, but the row it sends along does not
+    /// decode, so the newer row is read before merging.
+    @Test func aConflictWithoutAReadableRowReadsItAndMerges() async {
+        let server = FakeServer()
+        let outbox = outbox(server)
+        let base = stored(from: newExpense(), id: 50)
+        var theirs = PendingRows.applying(ExpenseUpdateRequest(groupId: 1, expenseId: 50, category: .taxi), to: base, members: [])
+        theirs.version = 2
+        server.rows = [theirs]
+        let mine = ExpenseUpdateRequest(groupId: 1, expenseId: 50, description: "Airport taxi", baseVersion: 1)
+        let row = PendingRows.applying(mine, to: base, members: [])
+        server.updateAnswers = [.failure(APIError.refused(409, code: .versionConflict, message: nil)), .success(theirs)]
+
+        let result = await outbox.submit(PendingWrite(id: UUID(), groupId: 1, action: .editExpense(mine, base: base, row: row)))
+
+        guard case .confirmed = result else { Issue.record("expected confirmed, got \(result)"); return }
+        #expect(server.updates.map(\.baseVersion) == [1, 2])
     }
 
     @Test func aConflictOverTheSameFieldsWaitsForTheMember() async {

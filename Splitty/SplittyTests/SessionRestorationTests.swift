@@ -114,6 +114,47 @@ struct SessionRestorationTests {
         #expect(manager.currentUser?.id == 2)
     }
 
+    // MARK: - The profile without a network
+
+    @Test func theLastProfileIsThereOnALaunchWithoutANetworkUntilSignOut() async {
+        let local = LocalStore(url: nil)
+        let session = StubAuthenticationSource(hasValidToken: true, user: TestExpense.user(7))
+        session.user.avatarURL = URL(string: "https://example.com/7.png")
+        session.stored = User(id: 7, name: "Token 7", email: "", createdAt: "", updatedAt: "")
+        await AuthenticationManager(source: session, store: local).restoreSession()
+
+        session.failure = APIError.networkError(URLError(.notConnectedToInternet))
+        let relaunched = AuthenticationManager(source: session, store: local)
+        #expect(relaunched.profile == session.user)
+        await relaunched.restoreSession()
+        #expect(relaunched.currentUser == session.user)
+
+        relaunched.logout()
+        #expect(AuthenticationManager(source: session, store: local).currentUser?.name == "Token 7")
+    }
+
+    @Test func theSavedProfileIsStillReplacedByTheCurrentOne() async {
+        let local = LocalStore(url: nil)
+        let session = StubAuthenticationSource(hasValidToken: true, user: TestExpense.user(7))
+        session.stored = User(id: 7, name: "Token 7", email: "", createdAt: "", updatedAt: "")
+        await AuthenticationManager(source: session, store: local).restoreSession()
+
+        session.user.name = "Renamed elsewhere"
+        let relaunched = AuthenticationManager(source: session, store: local)
+        await relaunched.restoreSession()
+
+        #expect(relaunched.currentUser?.name == "Renamed elsewhere")
+    }
+
+    @Test func anotherAccountsProfileIsNotShown() {
+        let local = LocalStore(url: nil)
+        let session = StubAuthenticationSource(hasValidToken: true, user: TestExpense.user(1))
+        session.stored = User(id: 2, name: "Token 2", email: "", createdAt: "", updatedAt: "")
+        local.set(TestExpense.user(1), user: 1, key: "profile")
+
+        #expect(AuthenticationManager(source: session, store: local).currentUser?.name == "Token 2")
+    }
+
     /// The outbox as the first screen finds it on a cold launch: user 7's credentials are
     /// stored, and `restoreSession` has not run, so no request has been answered.
     private func launchedOutbox(saved: [Group]) -> Outbox {
@@ -145,6 +186,7 @@ private final class StubAuthenticationSource: AuthenticationSource {
     var hasValidToken: Bool
     var user: User
     var stored: User?
+    var failure: Error?
     var beforeAnswering: () -> Void = {}
 
     init(hasValidToken: Bool, user: User) {
@@ -156,6 +198,7 @@ private final class StubAuthenticationSource: AuthenticationSource {
 
     func currentUser() async throws -> User {
         beforeAnswering()
+        if let failure { throw failure }
         return user
     }
 

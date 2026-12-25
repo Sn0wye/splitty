@@ -11,10 +11,34 @@ struct SettleDraft: Codable, Equatable {
     var payerId: Int? = nil
 }
 
+/// An edit of a payment. Only its amount and date may change, never the two sides. Every
+/// nil field is left unchanged.
+struct SettlementUpdateRequest: Codable, Equatable {
+    let groupId: Int
+    let expenseId: Int
+    var amountCents: Int? = nil
+    var date: Date? = nil
+    /// The version the edit was made against; a newer row refuses it (ADR 0008).
+    var baseVersion: Int? = nil
+    /// Makes a resend of an edit that already succeeded answer with the row.
+    var opId: UUID? = nil
+    var currency: Currency? = nil
+}
+
+/// A later expense of the same recurring expense, before and after a "this and following"
+/// edit. `row` is nil when the edit removes it.
+struct FollowingRow: Codable, Equatable {
+    var base: Expense
+    var row: Expense?
+}
+
 /// A write made on this device that the server has not confirmed yet (ADR 0008).
 ///
 /// `id` is also what makes a resend safe: it is the `clientId` of a create or a settlement
 /// and the `opId` of an edit, so a write sent twice because its answer was lost lands once.
+///
+/// The queue outlives an app update. Add an `Action` case rather than changing one, and make
+/// new properties optional: `LocalStore` drops a write it cannot decode.
 struct PendingWrite: Codable, Identifiable, Equatable {
     let id: UUID
     let groupId: Int
@@ -24,6 +48,9 @@ struct PendingWrite: Codable, Identifiable, Equatable {
     var problem: Problem? = nil
     var attempts: Int = 0
     var createdAt: Date = Date()
+    /// Set before a send and cleared when the send is known not to have been applied. Nil
+    /// when it was never sent, or was saved by a version that did not keep this.
+    var mayHaveLanded: Bool? = nil
 
     enum Action: Codable, Equatable {
         /// `row` is what the timeline shows until the server answers, under a negative id.
@@ -35,6 +62,12 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         /// `row` is the payment the timeline shows, under a negative id.
         case settle(SettleDraft, row: Expense)
         case deleteSettlement(base: Expense)
+        case editSettlement(SettlementUpdateRequest, base: Expense, row: Expense)
+        /// A "this and following" edit. `later` is what it does to the expenses after
+        /// `base` that this device knows of; the server works out its own list.
+        case editFollowing(ExpenseUpdateRequest, base: Expense, row: Expense, later: [FollowingRow])
+        /// A "this and following" delete, which also stops the recurring expense.
+        case deleteFollowing(base: Expense, later: [Expense])
     }
 
     enum Problem: Codable, Equatable {
@@ -50,37 +83,61 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         case refused(message: String)
     }
 
-    /// The row the timeline shows for this write, or the one it removes.
-    var row: Expense {
+    /// One row a write changes: as it was, nil when the write adds it, and as the timeline
+    /// shows it, nil when the write removes it.
+    struct RowChange {
+        let before: Expense?
+        let after: Expense?
+        var id: Int { (before ?? after)?.id ?? 0 }
+    }
+
+    var changes: [RowChange] {
         switch action {
-        case .createExpense(_, let row), .editExpense(_, _, let row), .settle(_, let row): row
-        case .deleteExpense(let base), .deleteSettlement(let base): base
+        case .createExpense(_, let row), .settle(_, let row):
+            [RowChange(before: nil, after: row)]
+        case .editExpense(_, let base, let row), .editSettlement(_, let base, let row):
+            [RowChange(before: base, after: row)]
+        case .deleteExpense(let base), .deleteSettlement(let base):
+            [RowChange(before: base, after: nil)]
+        case .editFollowing(_, let base, let row, let later):
+            [RowChange(before: base, after: row)] + later.map { RowChange(before: $0.base, after: $0.row) }
+        case .deleteFollowing(let base, let later):
+            ([base] + later).map { RowChange(before: $0, after: nil) }
         }
     }
 
-    var isSettlement: Bool {
+    /// The row the write was made on: what the timeline shows for it, or the one it removes.
+    var row: Expense {
         switch action {
-        case .settle, .deleteSettlement: true
-        case .createExpense, .editExpense, .deleteExpense: false
+        case .createExpense(_, let row), .editExpense(_, _, let row), .settle(_, let row),
+             .editSettlement(_, _, let row), .editFollowing(_, _, let row, _): row
+        case .deleteExpense(let base), .deleteSettlement(let base), .deleteFollowing(let base, _): base
         }
     }
+
+    func touches(_ expenseId: Int) -> Bool { changes.contains { $0.id == expenseId } }
 
     var isDelete: Bool {
         switch action {
-        case .deleteExpense, .deleteSettlement: true
-        case .createExpense, .editExpense, .settle: false
+        case .deleteExpense, .deleteSettlement, .deleteFollowing: true
+        case .createExpense, .editExpense, .settle, .editSettlement, .editFollowing: false
         }
     }
 
-    /// How this write moves each member's net once the server applies it.
+    /// Whether the server may already hold this write without this device knowing. Such a
+    /// write must go out again as it was: the server answers a resend with what it stored,
+    /// so anything folded into it since would be lost.
+    var mayBeApplied: Bool { mayHaveLanded ?? (attempts > 0) }
+
+    /// How this write moves each member's net once the server applies it. The server's figures
+    /// already count the newer row a conflict met, so the move starts there.
     var nets: [Int: Int] {
-        switch action {
-        case .createExpense(_, let row), .settle(_, let row):
-            LedgerMath.nets(of: row)
-        case .editExpense(_, let base, let row):
-            LedgerMath.adding(LedgerMath.nets(of: row), LedgerMath.nets(of: base).mapValues { -$0 })
-        case .deleteExpense(let base), .deleteSettlement(let base):
-            LedgerMath.nets(of: base).mapValues { -$0 }
+        let newer: Expense? = if case .conflict(let theirs) = problem { theirs } else { nil }
+        return changes.reduce(into: [:]) { nets, change in
+            if let after = change.after { nets = LedgerMath.adding(nets, LedgerMath.nets(of: after)) }
+            if let before = change.id == newer?.id ? newer : change.before {
+                nets = LedgerMath.adding(nets, LedgerMath.nets(of: before).mapValues { -$0 })
+            }
         }
     }
 }
@@ -152,6 +209,56 @@ extension ExpenseUpdateRequest {
 
     /// Whether the edit changes anything at all.
     var isEmpty: Bool { FieldGroup.sent(by: self).isEmpty }
+
+    /// This edit with every field taken from `row`, so the row ends up as the member saw it
+    /// whatever anyone else changed.
+    func sendingAll(of row: Expense) -> ExpenseUpdateRequest {
+        var request = self
+        request.description = row.description
+        request.amountCents = Money.cents(from: row.amount)
+        request.paidBy = row.paidBy
+        request.date = row.effectiveDate
+        request.category = row.category
+        request.splitMode = row.splitMode ?? .custom
+        request.splits = ExpenseSplitRequest.all(of: row)
+        return request
+    }
+
+    func addressed(to expenseId: Int) -> ExpenseUpdateRequest {
+        ExpenseUpdateRequest(
+            groupId: groupId, expenseId: expenseId, description: description, amountCents: amountCents,
+            paidBy: paidBy, date: date, category: category, splitMode: splitMode, splits: splits,
+            reach: reach, baseVersion: baseVersion, opId: opId, currency: currency
+        )
+    }
+}
+
+extension ExpenseSplitRequest {
+    /// The splits `row` already has, as a request sends them.
+    static func all(of row: Expense) -> [ExpenseSplitRequest] {
+        row.splits.map {
+            ExpenseSplitRequest(
+                userId: $0.userId,
+                amountCents: Money.cents(from: $0.amount),
+                percentage: $0.percentage.map { Decimal($0) }
+            )
+        }
+    }
+}
+
+extension SettlementUpdateRequest {
+    /// The field groups this edit sends.
+    var sent: Set<FieldGroup> {
+        var sent: Set<FieldGroup> = []
+        if amountCents != nil { sent.insert(.money) }
+        if date != nil { sent.insert(.date) }
+        return sent
+    }
+
+    func addressed(to expenseId: Int) -> SettlementUpdateRequest {
+        SettlementUpdateRequest(groupId: groupId, expenseId: expenseId, amountCents: amountCents, date: date,
+                                baseVersion: baseVersion, opId: opId, currency: currency)
+    }
 }
 
 // MARK: - Merging
@@ -171,12 +278,129 @@ enum EditMerge {
         return overwriting(request, theirs: theirs)
     }
 
+    /// The same for an edit of a payment.
+    static func rebase(
+        _ request: SettlementUpdateRequest,
+        base: Expense,
+        theirs: Expense
+    ) -> SettlementUpdateRequest? {
+        guard request.sent.isDisjoint(with: FieldGroup.changes(from: base, to: theirs)) else { return nil }
+        var rebased = request
+        rebased.baseVersion = theirs.version
+        return rebased
+    }
+
     /// This edit resent against `theirs`, keeping this member's version of every group it sends.
     static func overwriting(_ request: ExpenseUpdateRequest, theirs: Expense) -> ExpenseUpdateRequest {
         var rebased = request
         rebased.baseVersion = theirs.version
         return rebased
     }
+}
+
+// MARK: - Redoing a write on other rows
+
+extension PendingWrite {
+    /// This write redone on `rows`, which replace the rows it was made on: what the member
+    /// changed stays, everything else comes from `rows`.
+    func rebuilt(on rows: [Int: Expense]) -> PendingWrite {
+        var rebuilt = self
+        switch action {
+        case .createExpense, .settle:
+            break
+        case .editExpense(var request, let base, let row):
+            guard let base = rows[base.id] else { break }
+            request.baseVersion = base.version
+            rebuilt.action = .editExpense(
+                request,
+                base: base,
+                row: PendingRows.applying(request, to: base, members: [], people: row.people)
+            )
+        case .editSettlement(var request, let base, _):
+            guard let base = rows[base.id] else { break }
+            request.baseVersion = base.version
+            rebuilt.action = .editSettlement(request, base: base, row: PendingRows.applying(request, to: base))
+        case .deleteExpense(let base):
+            rebuilt.action = .deleteExpense(base: rows[base.id] ?? base)
+        case .deleteSettlement(let base):
+            rebuilt.action = .deleteSettlement(base: rows[base.id] ?? base)
+        case .editFollowing(var request, let oldBase, let row, let later):
+            let base = rows[oldBase.id] ?? oldBase
+            request.baseVersion = base.version
+            let edited = RecurringProjection.edit(
+                request,
+                base: base,
+                later: later.map { rows[$0.base.id] ?? $0.base },
+                members: [],
+                people: row.people,
+                now: createdAt
+            )
+            rebuilt.action = .editFollowing(request, base: base, row: edited.row, later: edited.later)
+        case .deleteFollowing(let base, let later):
+            rebuilt.action = .deleteFollowing(base: rows[base.id] ?? base, later: later.map { rows[$0.id] ?? $0 })
+        }
+        return rebuilt
+    }
+
+    /// This write, made on a row that existed only on this device, for the row the server
+    /// stored for it.
+    func retargeted(from localId: Int, to stored: Expense) -> PendingWrite {
+        guard row.id == localId else { return self }
+        var retargeted = self
+        switch action {
+        case .editExpense(let request, _, let row):
+            retargeted.action = .editExpense(request.addressed(to: stored.id), base: stored, row: row)
+        case .editSettlement(let request, _, let row):
+            retargeted.action = .editSettlement(request.addressed(to: stored.id), base: stored, row: row)
+        case .deleteExpense:
+            retargeted.action = .deleteExpense(base: stored)
+        case .deleteSettlement:
+            retargeted.action = .deleteSettlement(base: stored)
+        case .createExpense, .settle, .editFollowing, .deleteFollowing:
+            return self
+        }
+        return retargeted.rebuilt(on: [stored.id: stored])
+    }
+
+    /// Counts this device's own write in the versions this one was made against. Every edit
+    /// raises a row's version by one, and a "this and following" edit does so on each later
+    /// row, so without this the next queued edit would conflict with the member's own.
+    func countingOwnEdit(of ids: Set<Int>) -> PendingWrite {
+        func raised(_ row: Expense) -> Expense {
+            guard ids.contains(row.id), let version = row.version else { return row }
+            var row = row
+            row.version = version + 1
+            return row
+        }
+        var counted = self
+        switch action {
+        case .createExpense, .settle:
+            break
+        case .editExpense(var request, let base, let row):
+            request.baseVersion = raised(base).version
+            counted.action = .editExpense(request, base: raised(base), row: raised(row))
+        case .editSettlement(var request, let base, let row):
+            request.baseVersion = raised(base).version
+            counted.action = .editSettlement(request, base: raised(base), row: raised(row))
+        case .deleteExpense(let base):
+            counted.action = .deleteExpense(base: raised(base))
+        case .deleteSettlement(let base):
+            counted.action = .deleteSettlement(base: raised(base))
+        case .editFollowing(var request, let base, let row, let later):
+            request.baseVersion = raised(base).version
+            counted.action = .editFollowing(request, base: raised(base), row: raised(row), later: later.map {
+                FollowingRow(base: raised($0.base), row: $0.row.map(raised))
+            })
+        case .deleteFollowing(let base, let later):
+            counted.action = .deleteFollowing(base: raised(base), later: later.map(raised))
+        }
+        return counted
+    }
+}
+
+private extension Expense {
+    /// Everyone this row names.
+    var people: [User] { [paidByUser] + splits.map(\.user) }
 }
 
 // MARK: - Rows shown before the server answers
@@ -225,16 +449,17 @@ enum PendingRows {
     }
 
     /// `base` with the fields `request` sends replaced. Members not in `members` keep the
-    /// user `base` already had for them.
+    /// user `base` already had for them, or the one in `people`.
     static func applying(
         _ request: ExpenseUpdateRequest,
         to base: Expense,
         members: [GroupMember],
+        people: [User] = [],
         now: Date? = nil
     ) -> Expense {
         let timestamp = now.map(ExpenseService.timestamp(from:)) ?? base.updatedAt
         let paidBy = request.paidBy ?? base.paidBy
-        let existingUsers = [base.paidByUser] + base.splits.map(\.user)
+        let existingUsers = [base.paidByUser] + base.splits.map(\.user) + people
         return Expense(
             id: base.id,
             groupId: base.groupId,
@@ -262,6 +487,24 @@ enum PendingRows {
             installment: base.installment,
             clientId: base.clientId,
             version: base.version
+        )
+    }
+
+    /// `base`, a payment, with the amount or date `request` sends. Both splits follow the
+    /// amount, since they are what the balances read.
+    static func applying(_ request: SettlementUpdateRequest, to base: Expense) -> Expense {
+        let amount = request.amountCents.map(Money.amount(cents:)) ?? base.amount
+        return Expense(
+            id: base.id, groupId: base.groupId, paidBy: base.paidBy, amount: amount,
+            description: base.description, type: base.type, category: base.category, splitMode: base.splitMode,
+            date: request.date.map(ExpenseService.timestamp(from:)) ?? base.date,
+            createdAt: base.createdAt, updatedAt: base.updatedAt, paidByUser: base.paidByUser,
+            splits: base.splits.map { split in
+                ExpenseSplit(id: split.id, expenseId: split.expenseId, userId: split.userId,
+                             amount: split.userId == base.paidBy ? amount : -amount,
+                             percentage: split.percentage, user: split.user)
+            },
+            clientId: base.clientId, version: base.version
         )
     }
 

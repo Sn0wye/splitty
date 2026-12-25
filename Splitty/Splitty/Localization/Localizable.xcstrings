@@ -3964,35 +3964,6 @@
         }
       }
     },
-    "expense.load_failed" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Couldn't load this expense"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se ha podido cargar este gasto"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Impossible de charger cette dépense"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Não foi possível carregar esta despesa"
-          }
-        }
-      }
-    },
     "expense.new" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11900,6 +11871,35 @@
         }
       }
     },
+    "sync.kind_delete_following" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deletion, this and following"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminación, este y los siguientes"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suppression, celle-ci et les suivantes"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exclusão, esta e as seguintes"
+          }
+        }
+      }
+    },
     "sync.kind_edit" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11925,6 +11925,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Edição"
+          }
+        }
+      }
+    },
+    "sync.kind_edit_following" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit, this and following"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edición, este y los siguientes"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modification, celle-ci et les suivantes"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edição, esta e as seguintes"
           }
         }
       }

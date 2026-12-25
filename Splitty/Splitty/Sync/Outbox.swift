@@ -8,7 +8,13 @@ struct OutboxTransport {
     var update: (ExpenseUpdateRequest) async throws -> Expense
     var deleteExpense: (_ groupId: Int, _ expenseId: Int) async throws -> Void
     var settle: (_ groupId: Int, _ draft: SettleDraft, _ clientId: UUID) async throws -> Expense
+    var updateSettlement: (SettlementUpdateRequest) async throws -> Expense
     var deleteSettlement: (_ groupId: Int, _ expenseId: Int) async throws -> Void
+    /// Deletes an expense and every later one its recurring expense added, and stops it.
+    var deleteFollowing: (_ groupId: Int, _ expenseId: Int) async throws -> Void
+    /// The group's rows as they are now, read when a write met a newer row it was not told
+    /// about, or one that is gone or no longer repeats.
+    var expenses: (_ groupId: Int) async throws -> [Expense]
 
     static let live = OutboxTransport(
         create: { try await ExpenseService.shared.createExpense($0) },
@@ -25,7 +31,12 @@ struct OutboxTransport {
                 currency: draft.currency
             )
         },
-        deleteSettlement: { try await SettlementService.shared.deleteSettlement(groupId: $0, expenseId: $1) }
+        updateSettlement: { try await SettlementService.shared.updateSettlement($0) },
+        deleteSettlement: { try await SettlementService.shared.deleteSettlement(groupId: $0, expenseId: $1) },
+        deleteFollowing: {
+            try await ExpenseService.shared.deleteExpense(groupId: $0, expenseId: $1, scope: .following)
+        },
+        expenses: { try await ExpenseService.shared.getExpenses(groupId: $0) }
     )
 }
 
@@ -36,12 +47,14 @@ enum OutboxEvent {
     /// It will never be sent: the member discarded it, or the server refused it on its first
     /// send and the screen that made it showed why.
     case dropped(PendingWrite)
+    /// It is still queued, but what it will send or show is different now.
+    case changed(PendingWrite)
 }
 
 extension OutboxEvent {
     var write: PendingWrite {
         switch self {
-        case .confirmed(let write, _), .dropped(let write): write
+        case .confirmed(let write, _), .dropped(let write), .changed(let write): write
         }
     }
 }
@@ -137,7 +150,7 @@ final class Outbox: ObservableObject {
 
     /// The write that touches `expenseId`, newest first: a create shows its own negative id.
     func write(touching expenseId: Int) -> PendingWrite? {
-        writes.last { $0.row.id == expenseId }
+        writes.last { $0.touches(expenseId) }
     }
 
     func isSending(_ write: PendingWrite) -> Bool { sendingId == write.id }
@@ -184,9 +197,33 @@ final class Outbox: ObservableObject {
     func discard(_ id: UUID) {
         guard sendingId != id, let index = writes.firstIndex(where: { $0.id == id }) else { return }
         let write = writes.remove(at: index)
+        var dropped = [write]
+        if write.changes.contains(where: { $0.before == nil }) {
+            // Without the row it was to add, there is nothing left for a later change to it.
+            dropped += writes.filter { $0.touches(write.row.id) && $0.id != sendingId }
+            writes.removeAll { later in dropped.contains { $0.id == later.id } }
+        }
+        let changed = redoWrites(from: index, without: write)
         persist()
-        events.send(.dropped(write))
+        for write in dropped { events.send(.dropped(write)) }
+        for write in changed { events.send(.changed(write)) }
         drain()
+    }
+
+    /// Later writes were made on the rows `dropped` showed. Redoes them on the rows as they
+    /// were before it, so none of it comes back with them. Returns the writes that changed.
+    private func redoWrites(from start: Int, without dropped: PendingWrite) -> [PendingWrite] {
+        var rows: [Int: Expense] = [:]
+        for change in dropped.changes { rows[change.id] = change.before }
+        if case .conflict(let theirs) = dropped.problem { rows[theirs.id] = theirs }
+        var changed: [PendingWrite] = []
+        for index in writes.indices where index >= start && writes[index].id != sendingId {
+            guard writes[index].changes.contains(where: { rows[$0.id] != nil }) else { continue }
+            writes[index] = writes[index].rebuilt(on: rows)
+            changed.append(writes[index])
+            for change in writes[index].changes { rows[change.id] = change.after }
+        }
+        return changed
     }
 
     /// Drops every write of a group this member can no longer write to.
@@ -205,6 +242,7 @@ final class Outbox: ObservableObject {
         writes[index].problem = nil
         writes[index].attempts = 0
         persist()
+        events.send(.changed(writes[index]))
         drain()
     }
 
@@ -218,49 +256,128 @@ final class Outbox: ObservableObject {
     // MARK: - Merging
 
     private func merge(_ write: PendingWrite) -> PendingWrite? {
-        let target = write.row.id
-        let queued = writes.lastIndex { $0.row.id == target && $0.id != sendingId && $0.problem == nil }
-
         switch write.action {
-        case .editExpense(let request, _, let row):
-            guard let index = queued else { break }
-            switch writes[index].action {
-            case .createExpense(let create, _):
-                // Not created yet: the create goes out with the edited values instead.
-                writes[index].action = .createExpense(Self.applying(request, to: create), row: row)
-                return nil
-            case .editExpense(let earlier, let base, _):
-                // One edit against the first base, carrying both edits' fields.
-                writes[index].action = .editExpense(Self.combining(earlier, request), base: base, row: row)
-                return nil
-            default:
-                break
-            }
         case .deleteExpense, .deleteSettlement:
-            guard let index = queued else { break }
-            switch writes[index].action {
-            case .createExpense, .settle:
-                // Never reached the server, so there is nothing to delete there.
-                let dropped = writes.remove(at: index)
-                events.send(.dropped(dropped))
-                return nil
-            case .editExpense(_, let base, _):
-                writes.remove(at: index)
-                let delete = PendingWrite(
-                    id: write.id,
-                    groupId: write.groupId,
-                    action: write.isSettlement ? .deleteSettlement(base: base) : .deleteExpense(base: base)
-                )
-                writes.append(delete)
-                return delete
-            default:
-                break
-            }
+            return mergeDelete(write)
+        case .deleteFollowing(let base, let later):
+            return mergeDeleteFollowing(write, base: base, later: later)
         default:
             break
         }
+
+        // Only the last write to the row can take this one in: folding into an earlier one
+        // would move this change ahead of whatever was made in between.
+        if let index = writes.lastIndex(where: { $0.touches(write.row.id) }),
+           writes[index].id != sendingId, !writes[index].mayBeApplied,
+           let folded = Self.folding(write.action, into: writes[index]) {
+            writes[index].action = folded
+            writes[index].problem = nil
+            return nil
+        }
         writes.append(write)
         return write
+    }
+
+    /// `queued` carrying `edit` as well, or nil when the two must go out one after the other.
+    private static func folding(_ edit: PendingWrite.Action, into queued: PendingWrite) -> PendingWrite.Action? {
+        switch queued.problem {
+        // The member still has to choose between their edit and another member's.
+        case .conflict, .deletedElsewhere: return nil
+        // A corrected write may well be accepted now.
+        case nil, .overCap, .currencyChanged, .refused: break
+        }
+        switch (edit, queued.action) {
+        case (.editExpense(let request, _, let row), .createExpense(let create, _)):
+            // Not created yet: the create goes out with the edited values instead.
+            return .createExpense(applying(request, to: create), row: row)
+        case (.editExpense(let request, _, let row), .editExpense(let earlier, let base, _)):
+            // One edit against the first base, carrying both edits' fields.
+            return .editExpense(combining(earlier, request), base: base, row: row)
+        case (.editSettlement(let request, _, let row), .settle(let draft, _)):
+            return .settle(SettleDraft(
+                payeeId: draft.payeeId,
+                amountCents: request.amountCents ?? draft.amountCents,
+                date: request.date ?? draft.date,
+                currency: request.currency ?? draft.currency,
+                payerId: draft.payerId
+            ), row: row)
+        case (.editSettlement(let request, _, let row), .editSettlement(var earlier, let base, _)):
+            if let amountCents = request.amountCents { earlier.amountCents = amountCents }
+            if let date = request.date { earlier.date = date }
+            if let currency = request.currency { earlier.currency = currency }
+            return .editSettlement(earlier, base: base, row: row)
+        default:
+            return nil
+        }
+    }
+
+    /// A delete takes the place of the edits still queued for its row, and of the row itself
+    /// when the server never had it.
+    private func mergeDelete(_ write: PendingWrite) -> PendingWrite? {
+        var delete = write
+        while let index = writes.lastIndex(where: { $0.touches(write.row.id) }), writes[index].id != sendingId {
+            let queued = writes[index]
+            switch queued.action {
+            case .createExpense where !queued.mayBeApplied, .settle where !queued.mayBeApplied:
+                // Never reached the server, so there is nothing to delete there.
+                writes.remove(at: index)
+                events.send(.dropped(queued))
+                return nil
+            case .editExpense(_, let base, _), .editSettlement(_, let base, _):
+                writes.remove(at: index)
+                switch queued.problem {
+                case .deletedElsewhere:
+                    // Another member already deleted it.
+                    events.send(.dropped(queued))
+                    return nil
+                case .conflict(let theirs):
+                    delete = delete.rebuilt(on: [base.id: theirs])
+                default:
+                    delete = delete.rebuilt(on: [base.id: base])
+                }
+                continue
+            default:
+                break
+            }
+            break
+        }
+        writes.append(delete)
+        return delete
+    }
+
+    /// A "this and following" delete takes the place of the queued edits of the rows it
+    /// removes. An edit that moved a row's date stays: the server finds the later expenses by
+    /// date, so it has to see the row where the member saw it.
+    private func mergeDeleteFollowing(_ write: PendingWrite, base: Expense, later: [Expense]) -> PendingWrite {
+        let removed = Set(([base] + later).map(\.id))
+        var rows = Dictionary(uniqueKeysWithValues: ([base] + later).map { ($0.id, $0) })
+        var kept: Set<Int> = []
+        for index in writes.indices.reversed() {
+            let queued = writes[index]
+            let changes = queued.changes
+            guard changes.contains(where: { removed.contains($0.id) }) else { continue }
+            let isEdit = switch queued.action {
+            case .editExpense, .editFollowing: true
+            default: false
+            }
+            let movesDate = changes.contains { change in
+                change.after.map { $0.effectiveDate != change.before?.effectiveDate } ?? false
+            }
+            if isEdit, !movesDate, queued.id != sendingId, removed.contains(queued.row.id),
+               kept.isDisjoint(with: changes.map(\.id)) {
+                writes.remove(at: index)
+                for change in changes { rows[change.id] = change.before }
+            } else {
+                kept.formUnion(changes.map(\.id))
+            }
+        }
+        var delete = write
+        delete.action = .deleteFollowing(
+            base: rows.removeValue(forKey: base.id) ?? base,
+            later: rows.values.sorted { $0.id < $1.id }
+        )
+        writes.append(delete)
+        return delete
     }
 
     private static func applying(_ edit: ExpenseUpdateRequest, to create: NewExpenseRequest) -> NewExpenseRequest {
@@ -309,6 +426,12 @@ final class Outbox: ObservableObject {
     private func sendAll() async {
         while !Task.isCancelled, let next = nextReady() {
             sendingId = next.id
+            // Kept before the send: an app killed while waiting for the answer must know on
+            // its next launch that the server may already have this.
+            if let index = writes.firstIndex(where: { $0.id == next.id }) {
+                writes[index].mayHaveLanded = true
+                persist()
+            }
             let outcome = await send(next)
             sendingId = nil
             guard !Task.isCancelled else { return }
@@ -316,17 +439,21 @@ final class Outbox: ObservableObject {
             switch outcome {
             case .confirmed(let row):
                 writes.removeAll { $0.id == next.id }
+                followOn(from: next, stored: row)
                 persist()
                 events.send(.confirmed(next, row: row))
                 resume(next.id, with: .confirmed(row))
-            case .retry(let rebased):
-                if let rebased, let index = writes.firstIndex(where: { $0.id == next.id }) {
+            case .rebased(var rebased):
+                if let index = writes.firstIndex(where: { $0.id == next.id }) {
+                    rebased.mayHaveLanded = false
                     writes[index] = rebased
                     persist()
-                    continue
+                    events.send(.changed(rebased))
                 }
+            case .retry(let mayHaveLanded):
                 if let index = writes.firstIndex(where: { $0.id == next.id }) {
                     writes[index].attempts += 1
+                    writes[index].mayHaveLanded = next.mayBeApplied || mayHaveLanded
                     persist()
                     scheduleRetry(after: writes[index].attempts)
                 }
@@ -341,6 +468,7 @@ final class Outbox: ObservableObject {
                 } else {
                     if let index = writes.firstIndex(where: { $0.id == next.id }) {
                         writes[index].problem = problem
+                        writes[index].mayHaveLanded = false
                         persist()
                     }
                     resume(next.id, with: .queued)
@@ -349,16 +477,35 @@ final class Outbox: ObservableObject {
         }
     }
 
-    /// The first write in order with no problem whose row no earlier write with a problem
+    /// Brings the writes made after `sent` up to the rows it left on the server.
+    private func followOn(from sent: PendingWrite, stored: Expense?) {
+        switch sent.action {
+        case .createExpense(_, let local), .settle(_, let local):
+            // A change made while the create may already have landed waits under the local id.
+            guard let stored else { return }
+            for index in writes.indices { writes[index] = writes[index].retargeted(from: local.id, to: stored) }
+        case .editExpense(_, let base, _), .editSettlement(_, let base, _), .editFollowing(_, let base, _, _):
+            var edited = Set(sent.changes.filter { $0.after != nil }.map(\.id))
+            // An answer more than one version on also holds someone else's edit. The next
+            // write has to meet that one as a conflict, not overwrite it unseen.
+            if let stored, stored.version != base.version.map({ $0 + 1 }) { edited.remove(base.id) }
+            for index in writes.indices { writes[index] = writes[index].countingOwnEdit(of: edited) }
+        case .deleteExpense, .deleteSettlement, .deleteFollowing:
+            break
+        }
+    }
+
+    /// The first write in order with no problem whose rows no earlier write with a problem
     /// touches, so a write the member must resolve holds back only what depends on it.
     private func nextReady() -> PendingWrite? {
         var blockedRows: Set<Int> = []
         for write in writes {
-            if write.problem != nil {
-                blockedRows.insert(write.row.id)
+            let rows = write.changes.map(\.id)
+            if write.problem != nil || !blockedRows.isDisjoint(with: rows) {
+                // What waits behind a blocked write is made on it, so it blocks its rows too.
+                blockedRows.formUnion(rows)
                 continue
             }
-            if blockedRows.contains(write.row.id) { continue }
             return write
         }
         return nil
@@ -366,8 +513,10 @@ final class Outbox: ObservableObject {
 
     private enum Outcome {
         case confirmed(Expense?)
-        /// Try again later, or at once with `rebased` when an edit was merged onto a newer row.
-        case retry(rebased: PendingWrite?)
+        /// Try again later.
+        case retry(mayHaveLanded: Bool)
+        /// Try again at once, as this: merged onto a newer row, or made to fit it.
+        case rebased(PendingWrite)
         case problem(PendingWrite.Problem, Error)
     }
 
@@ -390,48 +539,186 @@ final class Outbox: ObservableObject {
             case .deleteSettlement(let base):
                 try await transport.deleteSettlement(write.groupId, base.id)
                 return .confirmed(nil)
+            case .editSettlement(let request, let base, _):
+                var request = request
+                request.opId = write.id
+                // The route takes an amount on every edit, so one that moved only the date
+                // sends the amount the row already has.
+                request.amountCents = request.amountCents ?? Money.cents(from: base.amount)
+                return .confirmed(try await transport.updateSettlement(request))
+            case .editFollowing(let request, let base, let row, _):
+                var request = request
+                request.opId = write.id
+                do {
+                    return .confirmed(try await transport.update(request))
+                } catch let error as APIError where error.isBadRequest {
+                    return try await editStoppedSeries(write, request: request, base: base, row: row, refusal: error)
+                }
+            case .deleteFollowing(let base, let later):
+                do {
+                    try await transport.deleteFollowing(write.groupId, base.id)
+                } catch let error as APIError where error.isBadRequest || error.isAlreadyGone {
+                    try await deleteWhatIsLeft(of: base, later: later, groupId: write.groupId, refusal: error)
+                }
+                return .confirmed(nil)
             }
+        } catch let error as APIError {
+            if case .refused(_, .versionConflict, let message) = error {
+                return await conflict(of: write, message: message, refusal: error)
+            }
+            return classify(error, for: write)
         } catch {
             return classify(error, for: write)
         }
     }
 
+    /// A conflict whose answer did not carry the newer row in a form this build reads: the
+    /// API writes that row's `type`, `category` and `splitMode` as numbers there, unlike
+    /// everywhere else. Reads the row instead.
+    private func conflict(of write: PendingWrite, message: String?, refusal: APIError) async -> Outcome {
+        do {
+            let rows = try await transport.expenses(write.groupId)
+            guard let theirs = rows.first(where: { $0.id == write.row.id }) else {
+                return .problem(.deletedElsewhere, refusal)
+            }
+            return classify(APIError.versionConflict(current: theirs, message: message), for: write)
+        } catch {
+            return classify(error, for: write)
+        }
+    }
+
+    /// The server refused a "this and following" edit. When that is because another member
+    /// stopped the recurring expense, no expenses follow this one any more, so the edit goes
+    /// out as one of this expense alone.
+    private func editStoppedSeries(
+        _ write: PendingWrite,
+        request: ExpenseUpdateRequest,
+        base: Expense,
+        row: Expense,
+        refusal: APIError
+    ) async throws -> Outcome {
+        guard let now = try await transport.expenses(write.groupId).first(where: { $0.id == base.id }),
+              now.recurringExpenseId == nil
+        else { throw refusal }
+        var plain = request
+        plain.reach = nil
+        plain.opId = nil
+        // Only the repeat was to change, and it is already over.
+        if plain.isEmpty {
+            if case .following(.never, _, _) = request.reach { return .confirmed(now) }
+            throw refusal
+        }
+        var narrowed = write
+        narrowed.action = .editExpense(plain, base: base, row: row)
+        // Still on the version the edit was made on, so a change made since is met as a conflict.
+        return .rebased(narrowed.rebuilt(on: [base.id: RecurringProjection.unlinked(base)]))
+    }
+
+    /// Finishes a "this and following" delete whose first expense is gone, or whose recurring
+    /// expense was stopped. A `404` alone cannot tell a resend of a delete that landed from
+    /// another member having deleted just that one expense, which leaves it repeating.
+    private func deleteWhatIsLeft(
+        of base: Expense,
+        later: [Expense],
+        groupId: Int,
+        refusal: APIError
+    ) async throws {
+        let rows = try await transport.expenses(groupId)
+        func date(_ row: Expense) -> Date { row.effectiveDate ?? .distantPast }
+
+        let repeating = rows.filter { $0.recurringExpenseId != nil && $0.recurringExpenseId == base.recurringExpenseId }
+        guard !repeating.contains(where: { $0.id == base.id }) else { throw refusal }
+        if let next = repeating.filter({ date($0) > date(base) }).min(by: { date($0) < date($1) }) {
+            try await transport.deleteFollowing(groupId, next.id)
+        } else if let last = repeating.max(by: { date($0) < date($1) }) {
+            // Nothing later to delete, but it would still add more.
+            _ = try await transport.update(ExpenseUpdateRequest(
+                groupId: groupId,
+                expenseId: last.id,
+                reach: .following(repeat: .never, timeZone: TimeZone.current.identifier),
+                baseVersion: last.version
+            ))
+        }
+
+        // Expenses the member deleted that no longer repeat go one by one.
+        let removed = Set(([base] + later).map(\.id))
+        for row in rows where row.recurringExpenseId == nil && removed.contains(row.id) {
+            do {
+                try await transport.deleteExpense(groupId, row.id)
+            } catch let error as APIError where error.isAlreadyGone {
+                continue
+            }
+        }
+    }
+
     private func classify(_ error: Error, for write: PendingWrite) -> Outcome {
-        if error.isCancellation { return .retry(rebased: nil) }
-        guard let apiError = error as? APIError else { return .retry(rebased: nil) }
+        if error.isCancellation { return .retry(mayHaveLanded: true) }
+        guard let apiError = error as? APIError else { return .retry(mayHaveLanded: true) }
 
         switch apiError {
-        case .networkError, .missingBaseURL, .invalidBaseURL, .invalidResponse, .noAuthToken:
-            return .retry(rebased: nil)
+        case .networkError(let underlying):
+            return .retry(mayHaveLanded: !Self.neverReachedServer(underlying))
+        case .missingBaseURL, .invalidBaseURL, .noAuthToken:
+            return .retry(mayHaveLanded: false)
+        case .invalidResponse:
+            return .retry(mayHaveLanded: true)
         case .decodingError:
             // The server answered 2xx: the write landed, and the next read brings the row.
             // Retrying would resend into the same answer forever.
             return .confirmed(nil)
-        case .httpError(let status, _) where status >= 500 || status == 408 || status == 429 || status == 401:
-            return .retry(rebased: nil)
+        case .httpError(let status, _) where status >= 500 || status == 408:
+            return .retry(mayHaveLanded: true)
+        case .httpError(let status, _) where status == 429 || status == 401:
+            return .retry(mayHaveLanded: false)
         case .refused(_, .balancesPending, _):
-            return .retry(rebased: nil)
+            return .retry(mayHaveLanded: false)
         case .httpError(404, _):
             // A delete of a row that is gone already holds. An edit of one lost to a delete.
             if write.isDelete { return .confirmed(nil) }
-            if case .editExpense = write.action { return .problem(.deletedElsewhere, error) }
-            return .problem(.refused(message: apiError.displayMessage), error)
+            switch write.action {
+            case .editExpense, .editSettlement, .editFollowing: return .problem(.deletedElsewhere, error)
+            default: return .problem(.refused(message: apiError.displayMessage), error)
+            }
         case .versionConflict(let theirs, _):
-            guard case .editExpense(let request, let base, let row) = write.action else {
-                return .problem(.refused(message: apiError.displayMessage), error)
-            }
-            if let rebased = EditMerge.rebase(request, base: base, theirs: theirs) {
-                var merged = write
-                merged.action = .editExpense(rebased, base: theirs, row: row)
-                return .retry(rebased: merged)
-            }
-            return .problem(.conflict(theirs: theirs), error)
+            return Self.merging(write, with: theirs).map(Outcome.rebased) ?? .problem(.conflict(theirs: theirs), error)
         case .settlementExceedsCap(let cap, _):
             return .problem(.overCap(capCents: cap), error)
         case .refused(_, .currencyChanged, _):
             return .problem(.currencyChanged, error)
         default:
             return .problem(.refused(message: apiError.displayMessage), error)
+        }
+    }
+
+    /// `write`, an edit, moved onto the newer row it met, or nil when the member must choose.
+    private static func merging(_ write: PendingWrite, with theirs: Expense) -> PendingWrite? {
+        var merged = write
+        switch write.action {
+        case .editExpense(let request, let base, let row):
+            guard let rebased = EditMerge.rebase(request, base: base, theirs: theirs) else { return nil }
+            merged.action = .editExpense(rebased, base: theirs, row: row)
+        case .editSettlement(let request, let base, let row):
+            guard let rebased = EditMerge.rebase(request, base: base, theirs: theirs) else { return nil }
+            merged.action = .editSettlement(rebased, base: theirs, row: row)
+        case .editFollowing(let request, let base, let row, let later):
+            // The whole expense is copied onto the later ones, so whatever another member
+            // changed on this one alone would spread to all of them. The member decides.
+            guard FieldGroup.changes(from: base, to: theirs).isEmpty else { return nil }
+            merged.action = .editFollowing(EditMerge.overwriting(request, theirs: theirs), base: theirs, row: row, later: later)
+        case .createExpense, .settle, .deleteExpense, .deleteSettlement, .deleteFollowing:
+            return nil
+        }
+        return merged
+    }
+
+    /// Whether a send failed before any of it could reach the server.
+    private static func neverReachedServer(_ error: Error) -> Bool {
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+             .dataNotAllowed, .internationalRoamingOff, .callIsActive, .secureConnectionFailed:
+            true
+        default:
+            false
         }
     }
 
@@ -497,6 +784,15 @@ struct GroupCache {
 
     func remove(groupId: Int) {
         store.removeValue(user: userId, key: GroupSnapshot.key(groupId: groupId))
+        store.removeValue(user: userId, key: PlansSnapshot.key(groupId: groupId))
+    }
+
+    func plans(groupId: Int) -> PlansSnapshot? {
+        store.value(PlansSnapshot.self, user: userId, key: PlansSnapshot.key(groupId: groupId))
+    }
+
+    func save(_ plans: PlansSnapshot, groupId: Int) {
+        store.set(plans, user: userId, key: PlansSnapshot.key(groupId: groupId))
     }
 
     var groups: GroupsSnapshot? {

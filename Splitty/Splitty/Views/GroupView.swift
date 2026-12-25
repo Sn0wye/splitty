@@ -43,13 +43,16 @@ struct GroupView: View {
 
     init(
         session: GroupSession,
-        plansDataSource: PlansDataSource = .live,
+        plansDataSource: PlansDataSource? = nil,
         onAddExpense: @escaping () -> Void = {}
     ) {
         self.session = session
         self.onAddExpense = onAddExpense
         // The view is rebuilt per group (`.id(groupId)` on the Groups stack), so the group is fixed.
-        _plans = StateObject(wrappedValue: PlansViewModel(groupId: session.groupId, dataSource: plansDataSource))
+        _plans = StateObject(wrappedValue: PlansViewModel(
+            groupId: session.groupId,
+            dataSource: plansDataSource ?? .live(session: session)
+        ))
     }
 
     /// Pushed onto the Groups tab's stack, so the system back button and edge swipe
@@ -113,6 +116,8 @@ struct GroupView: View {
                     detail(for: expenseId, currentUserId: currentUserId)
                 }
             }
+            // A stop or an edit made from here, or one the server has now answered.
+            .onChange(of: session.unsentWrites.map(\.id)) { Task { await plans.load() } }
         }
         .navigationDestination(isPresented: $showingSettings) {
             if let group = session.group, let currentUserId {
@@ -164,8 +169,11 @@ struct GroupView: View {
                     members: session.members,
                     expenses: session.expenses,
                     hasExpenses: session.hasExpenses,
-                    onAddExpense: { addExpenseAfterCharts = true }
+                    onAddExpense: { addExpenseAfterCharts = true },
+                    dataSource: .onDevice(userId: currentUserId) { session.expenses }
                 )
+                // Another member's expense counts as soon as the group has it.
+                .task { session.beginRefresh() }
             }
         }
         .sheet(isPresented: $showingInviteSheet) {
@@ -452,8 +460,8 @@ struct GroupView: View {
 
     @ViewBuilder
     private func detail(for expenseId: Int, currentUserId: Int) -> some View {
-        if let expense = session.expenses.first(where: { $0.id == expenseId })
-            ?? (selectedExpense?.id == expenseId ? selectedExpense : nil) {
+        let opened = selectedExpense?.id == expenseId ? selectedExpense : nil
+        if let expense = session.row(expenseId) ?? opened.flatMap(session.row(for:)) ?? opened {
             switch expense.type {
             case .expense:
                 ExpenseDetailView(

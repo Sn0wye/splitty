@@ -2,16 +2,18 @@ import Foundation
 
 /// The money writes that go through the outbox, so they work without a network and are
 /// safe to send twice (ADR 0008). What cannot be queued safely still goes straight to the
-/// server: an expense that repeats (its start may not be before today when it finally
-/// lands), a "this and following" edit, and a settlement edit.
+/// server: an expense that repeats, since its start may not be before today when it finally
+/// lands.
 extension ExpenseFormDataSource {
     /// `row` finds the row an edit starts from as the timeline shows it, queued edits
-    /// included, so the edit sends only what the member changed.
+    /// included, so the edit sends only what the member changed. `later` finds the expenses
+    /// a "this and following" edit of that row also changes.
     static func queued(
         outbox: Outbox,
         members: [GroupMember],
         currency: Currency,
-        row: @escaping @MainActor (Int) -> Expense?
+        row: @escaping @MainActor (Int) -> Expense?,
+        later: @escaping @MainActor (Expense) -> [Expense] = { _ in [] }
     ) -> ExpenseFormDataSource {
         ExpenseFormDataSource(
             create: { request in
@@ -36,9 +38,6 @@ extension ExpenseFormDataSource {
                 }
             },
             update: { request in
-                if case .following = request.reach {
-                    return try await ExpenseService.shared.updateExpense(request)
-                }
                 guard let base = await row(request.expenseId) else {
                     return try await ExpenseService.shared.updateExpense(request)
                 }
@@ -48,13 +47,23 @@ extension ExpenseFormDataSource {
                 var patch = base.id < 0 ? request : request.changes(against: base)
                 patch.baseVersion = base.version
                 patch.currency = currency
-                guard !patch.isEmpty else { return base }
-                let edited = PendingRows.applying(patch, to: base, members: members, now: Date())
-                let write = PendingWrite(
-                    id: UUID(),
-                    groupId: request.groupId,
-                    action: .editExpense(patch, base: base, row: edited)
-                )
+                let edited: Expense
+                let action: PendingWrite.Action
+                let now = Date()
+                if case .following = request.reach {
+                    // Kept even when it changes no field: it makes the later expenses the
+                    // same as this one, or changes how the expense repeats.
+                    let projected = RecurringProjection.edit(
+                        patch, base: base, later: await later(base), members: members, now: now
+                    )
+                    edited = projected.row
+                    action = .editFollowing(patch, base: base, row: edited, later: projected.later)
+                } else {
+                    guard !patch.isEmpty else { return base }
+                    edited = PendingRows.applying(patch, to: base, members: members, now: now)
+                    action = .editExpense(patch, base: base, row: edited)
+                }
+                let write = PendingWrite(id: UUID(), groupId: request.groupId, action: action, createdAt: now)
                 switch await outbox.submit(write) {
                 case .confirmed(let stored): return stored ?? edited
                 case .queued: return edited
@@ -74,7 +83,13 @@ enum SettleUpSend {
 }
 
 extension SettleUpDataSource {
-    static func queued(outbox: Outbox, currency: Currency) -> SettleUpDataSource {
+    /// `row` finds the payment an edit starts from as the timeline shows it.
+    static func queued(
+        outbox: Outbox,
+        members: [GroupMember],
+        currency: Currency,
+        row: @escaping @MainActor (Int) -> Expense?
+    ) -> SettleUpDataSource {
         var source = SettleUpDataSource.live
         source.send = { groupId, payerId, payeeId, amountCents, date in
             let clientId = UUID()
@@ -86,7 +101,7 @@ extension SettleUpDataSource {
                 id: await outbox.makeLocalId(),
                 groupId: groupId,
                 clientId: clientId,
-                members: []
+                members: members
             )
             let write = PendingWrite(id: clientId, groupId: groupId, action: .settle(draft, row: row))
             switch await outbox.submit(write) {
@@ -95,12 +110,36 @@ extension SettleUpDataSource {
             case .refused(let error): throw error
             }
         }
+        source.update = { groupId, expenseId, amountCents, date in
+            guard let base = await row(expenseId) else {
+                throw OfflineWriteError.stillSending
+            }
+            if base.id < 0 {
+                // Recorded a moment ago: until its row is back from the server there is
+                // nothing to edit, unless it is still here waiting to be sent.
+                guard let settle = await outbox.write(touching: base.id), await !outbox.isSending(settle) else {
+                    throw OfflineWriteError.stillSending
+                }
+            }
+            var request = SettlementUpdateRequest(groupId: groupId, expenseId: expenseId,
+                                                  baseVersion: base.version, currency: currency)
+            if amountCents != Money.cents(from: base.amount) { request.amountCents = amountCents }
+            if FieldGroup.wholeSeconds(date) != FieldGroup.wholeSeconds(base.effectiveDate) { request.date = date }
+            guard !request.sent.isEmpty else { return }
+            let write = PendingWrite(
+                id: UUID(),
+                groupId: groupId,
+                action: .editSettlement(request, base: base, row: PendingRows.applying(request, to: base))
+            )
+            if case .refused(let error) = await outbox.submit(write) { throw error }
+        }
         return source
     }
 }
 
 enum OfflineWriteError: LocalizedError {
-    /// The row's create is on the wire; editing it now could race the server's answer.
+    /// The row's create is on the wire, or its answer has not been read back; editing it now
+    /// could race the server.
     case stillSending
 
     var errorDescription: String? {

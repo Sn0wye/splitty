@@ -96,7 +96,9 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             // Back in the foreground is a good moment to send what waited (ADR 0008).
-            if phase == .active { appState.groupSessions.outbox?.resume() }
+            guard phase == .active else { return }
+            appState.groupSessions.outbox?.resume()
+            Task { await authManager.hydrateCurrentUser() }
         }
         .onOpenURL { url in
             GoogleSignInService.handle(url)
@@ -111,6 +113,14 @@ struct RootView: View {
         }
         guard !PerformanceScenarioLaunch.isEnabled,
               !UserDefaults.standard.bool(forKey: onboardingKey(for: userId)) else {
+            resolvedOnboardingUserId = userId
+            onboardingState = .complete
+            return
+        }
+
+        // Someone with groups on this device is past setup, whatever the network says.
+        if GroupCache(store: .shared, userId: userId).groups?.groups.isEmpty == false {
+            UserDefaults.standard.set(true, forKey: onboardingKey(for: userId))
             resolvedOnboardingUserId = userId
             onboardingState = .complete
             return

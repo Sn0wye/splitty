@@ -7,10 +7,24 @@ import Foundation
 
 struct PlansDataSource {
     var recurringPlans: (Int) async throws -> [RecurringPlan]
+    /// The answer this device kept from the last time, for when there is no network.
+    var saved: @MainActor (Int) -> PlansSnapshot? = { _ in nil }
+    var save: @MainActor (Int, PlansSnapshot) -> Void = { _, _ in }
+    /// The group's writes not sent yet, which the plans are shown with.
+    var queued: @MainActor (Int) -> [PendingWrite] = { _ in [] }
 
-    static let live = PlansDataSource(
-        recurringPlans: { try await GroupService.shared.getRecurringPlans(groupId: $0) }
-    )
+    /// Reads the server, keeping each answer on disk. A group whose plans were never read
+    /// shows the ones its rows describe.
+    @MainActor
+    static func live(session: GroupSession) -> PlansDataSource {
+        let cache = session.outbox?.cache
+        return PlansDataSource(
+            recurringPlans: { try await GroupService.shared.getRecurringPlans(groupId: $0) },
+            saved: { groupId in cache?.plans(groupId: groupId) ?? session.plansFromRows() },
+            save: { groupId, plans in cache?.save(plans, groupId: groupId) },
+            queued: { _ in session.unsentWrites }
+        )
+    }
 }
 
 /// Backs the Plans screen for one group. Each section loads on its own; Installments, the
@@ -28,28 +42,55 @@ final class PlansViewModel: ObservableObject {
 
     @Published private(set) var installments: InstallmentsState = .loading
 
+    /// When the plans on screen were read, once a read has failed and they are this device's
+    /// copy.
+    @Published private(set) var savedAt: Date?
+
+    /// The server's last answer, before the writes still on this device.
+    private var snapshot: PlansSnapshot?
     private let dataSource: PlansDataSource
     /// A load that is no longer the newest publishes nothing.
     private var loadGeneration = 0
 
-    init(groupId: Int, dataSource: PlansDataSource = .live) {
+    init(groupId: Int, dataSource: PlansDataSource) {
         self.groupId = groupId
         self.dataSource = dataSource
     }
 
-    /// Loaded plans stay on screen while a reload is in flight, so a pull to refresh does
-    /// not blank the list.
+    /// Shows the copy this device kept until the server answers, and keeps showing it when
+    /// the read fails.
     func load() async {
         loadGeneration += 1
         let generation = loadGeneration
-        if case .loaded = installments {} else { installments = .loading }
+        if snapshot == nil { snapshot = dataSource.saved(groupId) }
+        if snapshot == nil {
+            installments = .loading
+        } else if installments == .loading || !dataSource.queued(groupId).isEmpty {
+            // Not after a write has just been sent: the copy predates it, and the answer on
+            // its way does not.
+            publish()
+        }
         do {
-            let plans = try await dataSource.recurringPlans(groupId)
+            let plans = PlansSnapshot(plans: try await dataSource.recurringPlans(groupId), savedAt: Date())
             guard generation == loadGeneration else { return }
-            installments = plans.isEmpty ? .empty : .loaded(plans)
+            snapshot = plans
+            dataSource.save(groupId, plans)
+            savedAt = nil
+            publish()
         } catch {
             guard generation == loadGeneration, !error.isCancellation else { return }
-            installments = .failed(LoadFailure(error))
+            if let snapshot {
+                savedAt = snapshot.savedAt
+                publish()
+            } else {
+                installments = .failed(LoadFailure(error))
+            }
         }
+    }
+
+    private func publish() {
+        guard let snapshot else { return }
+        let plans = RecurringProjection.applying(dataSource.queued(groupId), to: snapshot.plans)
+        installments = plans.isEmpty ? .empty : .loaded(plans)
     }
 }

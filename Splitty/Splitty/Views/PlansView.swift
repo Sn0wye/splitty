@@ -15,6 +15,11 @@ struct PlansView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let savedAt = viewModel.savedAt {
+                SyncStatusBanner(isOffline: false, savedAt: savedAt)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+            }
             InstallmentsSection(state: viewModel.installments, onOpenPlan: onOpenPlan) {
                 Task { await viewModel.load() }
             }

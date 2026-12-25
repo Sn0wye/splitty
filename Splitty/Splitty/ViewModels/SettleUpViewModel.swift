@@ -40,10 +40,7 @@ struct SettleUpDataSource {
         },
         update: { groupId, expenseId, amountCents, date in
             try await SettlementService.shared.updateSettlement(
-                groupId: groupId,
-                expenseId: expenseId,
-                amountCents: amountCents,
-                date: date
+                SettlementUpdateRequest(groupId: groupId, expenseId: expenseId, amountCents: amountCents, date: date)
             )
         }
     )
@@ -266,6 +263,10 @@ final class SettleUpViewModel: ObservableObject {
     }
 
     func recordSubmissionFailure(_ error: Error) {
+        if let error = error as? OfflineWriteError {
+            errorMessage = error.errorDescription
+            return
+        }
         // The server's cap is current; the debts on screen may predate another payment.
         if case .settlementExceedsCap(let cap, _) = error as? APIError, cap > 0, let message = onlyOwesMessage(cents: cap) {
             errorMessage = message
