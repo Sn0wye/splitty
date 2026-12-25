@@ -56,13 +56,19 @@ when they no longer remember the row, and an edit made after a delete still lose
 
 ## Why on the row and not in an idempotency table
 
-A generic `Idempotency-Key` table written in an outer transaction around the write breaks the
-group ledger. `RequestRecomputationAsync` marks the group pending and then queues its
-message. Inside an uncommitted transaction, the worker can read the old generation before the
-commit, skip the message as superseded, and leave the group pending until the next restart.
-Writing the key after the commit instead leaves a window where a crash makes the resend look
-like a conflict with itself. Columns on the row are written by the save that already exists,
-so they commit or fail with the write.
+A generic `Idempotency-Key` table needs an outer transaction around the whole write, message
+included. The group ledger queues a message for the worker with every money write. Queued inside
+an uncommitted transaction, the worker can read the old generation before the commit, skip the
+message as superseded, and leave the group pending with no message of its own. Writing the key
+after the commit instead leaves a window where a crash makes the resend look like a conflict with
+itself. Columns on the row are written by the save that already exists, so they commit or fail
+with the write.
+
+The ledger's own transaction (`WriteAsync`) is not that one. It holds the save and the group's
+pending flag, and queues the message after the commit. They must commit together because a resend
+is answered with the stored row and writes nothing: a crash between them left the group with old
+balances shown as current, and sending the write again did not help. A crash after the commit
+leaves a pending group, which every host looks for.
 
 ## What the client does
 

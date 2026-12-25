@@ -131,11 +131,4 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
             throw new ConcurrentEditException(ex);
         }
     }
-
-    public async Task InTransactionAsync(Func<Task> work)
-    {
-        await using var transaction = await context.Database.BeginTransactionAsync();
-        await work();
-        await transaction.CommitAsync();
-    }
 }

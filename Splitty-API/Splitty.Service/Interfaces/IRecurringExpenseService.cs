@@ -11,17 +11,11 @@ public interface IRecurringExpenseService
     /// one, saves once, and requests a recomputation if anything was added. Returns whether
     /// anything was. Runs only on the routes ADR 0006 lists: two triggers on one screen
     /// would race to add the same expense. One that loses such a race, or crosses an edit or a
-    /// delete, reads again and adds only what is still due.
+    /// delete, reads again and adds only what is still due. Never call it inside a transaction
+    /// that has saved one of the group's recurring expenses: it saves the others too, and a
+    /// catch-up elsewhere doing the same would deadlock with it.
     /// </summary>
     Task<bool> CatchUpAsync(int groupId);
-
-    /// <summary>
-    /// <see cref="CatchUpAsync"/> without the recomputation request, for a caller that adds
-    /// inside its own transaction. The caller requests it after committing: a request made
-    /// before the commit carries a generation the worker cannot see yet, so it is skipped
-    /// and the group stays pending.
-    /// </summary>
-    Task<bool> AddDueAsync(int groupId);
 
     /// <summary>
     /// Deletes every recurring expense in the group that <paramref name="userId"/> pays for

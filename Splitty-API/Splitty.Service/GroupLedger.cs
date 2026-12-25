@@ -14,10 +14,10 @@ namespace Splitty.Service;
 /// when the derived rows are current. The whole protocol:
 ///
 /// <list type="number">
-/// <item>A request marks the group pending and bumps its generation in one statement, then
-/// queues a message carrying the new generation. Marking first matters: queueing first would
-/// let the worker clear a flag this request has not set yet, leaving the group pending
-/// forever.</item>
+/// <item>A money write marks the group pending and bumps its generation in the transaction that
+/// saves its rows, then queues a message carrying the new generation. Committing first matters:
+/// queueing first would let the worker skip a generation it cannot see yet, or clear a flag not
+/// set yet, leaving the group pending with no message.</item>
 /// <item>The worker hands each message to <see cref="ProcessAsync"/>. A message whose
 /// generation is behind the group's was superseded by a newer write whose own message is
 /// already queued, so it is skipped — a burst of writes costs the replay already running plus
@@ -44,10 +44,14 @@ internal sealed class GroupLedger(
     IGroupReplay replay
 ) : IGroupLedger
 {
-    public async Task RequestRecomputationAsync(int groupId, CancellationToken cancellationToken = default)
-    {
-        var generation = await ledgerRepository.MarkPendingAsync(groupId, cancellationToken);
+    public async Task WriteAsync(int groupId, Func<Task> write, CancellationToken cancellationToken = default) =>
+        Queue(groupId, await ledgerRepository.WriteAndMarkPendingAsync(groupId, write, cancellationToken));
 
+    public async Task RequestRecomputationAsync(int groupId, CancellationToken cancellationToken = default) =>
+        Queue(groupId, await ledgerRepository.MarkPendingAsync(groupId, cancellationToken));
+
+    private void Queue(int groupId, int? generation)
+    {
         // A deleted group has nothing left to derive.
         if (generation is null) return;
 

@@ -13,15 +13,6 @@ public class RecurringExpenseService(
 {
     public async Task<bool> CatchUpAsync(int groupId)
     {
-        if (!await AddDueAsync(groupId)) return false;
-
-        await groupLedger.RequestRecomputationAsync(groupId);
-
-        return true;
-    }
-
-    public async Task<bool> AddDueAsync(int groupId)
-    {
         const int maxAttempts = 10;
 
         for (var attempt = 1; ; attempt++)
@@ -64,7 +55,7 @@ public class RecurringExpenseService(
 
         if (added.Count == 0) return false;
 
-        await recurringExpenseRepository.SaveCatchUpAsync(added);
+        await groupLedger.WriteAsync(groupId, () => recurringExpenseRepository.SaveCatchUpAsync(added));
 
         return true;
     }

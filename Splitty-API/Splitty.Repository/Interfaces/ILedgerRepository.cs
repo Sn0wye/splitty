@@ -16,6 +16,12 @@ internal interface ILedgerRepository
     /// </summary>
     Task<int?> MarkPendingAsync(int groupId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Runs <paramref name="write"/> and then <see cref="MarkPendingAsync"/> in one transaction,
+    /// so both are saved or neither is. Returns what the mark did, once committed.
+    /// </summary>
+    Task<int?> WriteAndMarkPendingAsync(int groupId, Func<Task> write, CancellationToken cancellationToken);
+
     /// <summary>The group's current generation, or null when the group does not exist.</summary>
     Task<int?> GetPendingGenerationAsync(int groupId, CancellationToken cancellationToken);
 
