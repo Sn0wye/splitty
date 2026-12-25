@@ -707,9 +707,12 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   show it through `Outbox.shown`, which skips a write that needs the member. A leave goes after
   everything else queued for its group and waits while any of it needs the member. No write is
   folded into another across a queued change of currency. A new photo is a file under `photos/`
-  in the store until it is uploaded. Creating a group or an expense that repeats stays
-  online-only, and so do signing in, invites, and deactivating or deleting the account, which
-  say they need a connection (`L10n.NeedsConnection`).
+  in the store until it is uploaded. Creating a group and creating an expense that repeats are
+  queued as well. A new group has a negative id from `LocalIds`, the counter it shares with
+  unsent rows, until the server answers; `Outbox.currentId` turns an id a screen still holds
+  into the real one, and `GroupSession.adopt` moves an open session to it. Every other write of
+  the group waits for its create. Signing in, invites, joining a group, and deactivating or
+  deleting the account need a connection and say so (`L10n.NeedsConnection`).
   `RecurringProjection` works out what a "this and following" write does to the later rows and
   the plans. An edit sends only the field groups the member changed (money, description,
   category, date). A `version_conflict` over other groups is resent against the newer row on
