@@ -5,10 +5,17 @@ import SwiftUI
 struct LoadFailure: Equatable {
     let isUnreachable: Bool
     let message: String
+    /// What the connection is needed for, on a screen that does something rather than reads.
+    private(set) var needsConnection: String? = nil
 
     init(_ error: Error) {
         if case .networkError = error as? APIError { isUnreachable = true } else { isUnreachable = false }
         message = error.displayMessage
+    }
+
+    init(_ error: Error, needsConnection: String) {
+        self.init(error)
+        if isUnreachable { self.needsConnection = needsConnection }
     }
 
     init(message: String) {
@@ -30,7 +37,7 @@ struct LoadFailureView: View {
         EmptyStateView(
             symbol: failure.isUnreachable ? "wifi.slash" : "exclamationmark.triangle",
             title: failure.isUnreachable ? L10n.Errors.unreachableTitle : title,
-            detail: failure.isUnreachable ? L10n.Errors.unreachableDetail : failure.message
+            detail: failure.isUnreachable ? failure.needsConnection ?? L10n.Errors.unreachableDetail : failure.message
         ) {
             PrimaryButton(title: L10n.Common.tryAgain, isLoading: isRetrying) {
                 Task {
@@ -48,6 +55,8 @@ struct LoadFailureView: View {
 /// Something the member did that failed, said beside the content it left untouched.
 struct ErrorNotice: View {
     let message: String
+    /// Whether it is the label of a button that opens something.
+    var opens = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -57,6 +66,13 @@ struct ErrorNotice: View {
             Text(message)
                 .foregroundStyle(Color("foreground"))
                 .fixedSize(horizontal: false, vertical: true)
+            if opens {
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color("muted-foreground"))
+                    .accessibilityHidden(true)
+            }
         }
         .font(.subheadline.weight(.medium))
         .frame(maxWidth: .infinity, alignment: .leading)

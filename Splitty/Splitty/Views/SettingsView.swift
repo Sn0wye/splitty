@@ -39,6 +39,13 @@ struct SettingsView: View {
             }
         }
 
+        var needsConnection: String {
+            switch self {
+            case .deactivate: L10n.NeedsConnection.deactivate
+            case .delete: L10n.NeedsConnection.delete
+            }
+        }
+
         var confirmLabel: String {
             switch self {
             case .deactivate: L10n.Settings.deactivate
@@ -188,7 +195,10 @@ struct SettingsView: View {
                     Task { await closeAccount(closure) }
                 } label: { Text(closure.confirmLabel) }
             } message: { closure in
-                Text(closure.alertMessage)
+                // Closing the account signs out, which deletes what was not sent yet.
+                Text(outbox.writes.isEmpty
+                     ? closure.alertMessage
+                     : closure.alertMessage + "\n\n" + L10n.Sync.closeAccountUnsent(outbox.writes.count))
             }
             .alert(Text(L10n.Settings.accountDeleted), isPresented: $showingAccountDeleted) {
                 Button { signOut() } label: { Text(L10n.Common.ok) }
@@ -260,7 +270,11 @@ struct SettingsView: View {
 
     private func closureRow(_ closure: AccountClosure) -> some View {
         Button(role: .destructive) {
-            pendingClosure = closure
+            if outbox.isOnline {
+                pendingClosure = closure
+            } else {
+                closureErrorMessage = closure.needsConnection
+            }
         } label: {
             HStack {
                 Label(closure.rowTitle, systemImage: closure.systemImage)
@@ -301,7 +315,7 @@ struct SettingsView: View {
             }
         } catch {
             closingAccount = nil
-            closureErrorMessage = error.displayMessage
+            closureErrorMessage = error.displayMessage(needsConnection: closure.needsConnection)
         }
     }
 

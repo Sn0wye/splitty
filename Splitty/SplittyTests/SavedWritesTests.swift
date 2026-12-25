@@ -5,13 +5,14 @@ import Testing
 /// The outbox outlives an app update, and `LocalStore` drops a write it cannot decode, so a
 /// change to `PendingWrite` must still read what the versions in the store wrote.
 struct SavedWritesTests {
-    @Test(arguments: ["createExpense", "editExpense", "deleteExpense", "settle", "deleteSettlement"])
+    @Test(arguments: ["createExpense", "editExpense", "deleteExpense", "settle", "deleteSettlement",
+                      "editSettlement", "editFollowing", "deleteFollowing"])
     func aWriteSavedByAnOlderVersionStillDecodes(action: String) throws {
         let json = try #require(Self.olderWrites[action])
 
         let write = try JSONDecoder().decode(PendingWrite.self, from: Data(json.utf8))
 
-        #expect(write.groupId == 3)
+        #expect(write.groupId == (["editSettlement", "editFollowing", "deleteFollowing"].contains(action) ? 9 : 3))
         #expect(write.problem == nil)
         switch (action, write.action) {
         case ("createExpense", .createExpense(let request, let row)):
@@ -32,8 +33,37 @@ struct SavedWritesTests {
             #expect(row.type == .payment)
         case ("deleteSettlement", .deleteSettlement(let base)):
             #expect(base.id == 59)
+        case ("editSettlement", .editSettlement(let request, let base, let row)):
+            #expect(request.amountCents == 600)
+            #expect(base.amount == 5)
+            #expect(row.amount == 6)
+            #expect(write.mayBeApplied)
+        case ("editFollowing", .editFollowing(let request, let base, let row, let later)):
+            #expect(request.reach?.scope == .following)
+            #expect(base.amount == 30)
+            #expect(row.amount == 36)
+            #expect(later.isEmpty)
+        case ("deleteFollowing", .deleteFollowing(let base, let later)):
+            #expect(base.id == 183)
+            #expect(later.isEmpty)
         default:
             Issue.record("\(action) decoded as \(write.action)")
+        }
+    }
+
+    @Test func theWritesOfThisVersionDecodeAsTheyWereSaved() throws {
+        let member = GroupMember(id: 5, userId: 2, name: "Bob", email: "bob@example.com", avatarUrl: "")
+        let base = GroupEdit(name: "Trip", currency: .usd)
+        let actions: [(Int?, PendingWrite.Action, PendingWrite.Problem?)] = [
+            (1, .editGroup(GroupEdit(name: "Lisbon", currency: .eur), base: base), nil),
+            (1, .leaveGroup(name: "Trip"), .outstandingBalance),
+            (1, .removeMember(member), nil),
+            (nil, .editProfile(ProfileEdit(name: "Ana", photo: .set(file: "a.jpg"))), nil),
+            (nil, .editProfile(ProfileEdit(photo: .remove)), .refused(message: "No"))
+        ]
+        for (groupId, action, problem) in actions {
+            let write = PendingWrite(id: UUID(), groupId: groupId, action: action, problem: problem)
+            #expect(try JSONDecoder().decode(PendingWrite.self, from: JSONEncoder().encode(write)) == write)
         }
     }
 
@@ -122,6 +152,69 @@ struct SavedWritesTests {
         "email": "bob@example.com", "id": 3, "name": "Bob Wilson", "updatedAt": "2026-12-25T03:35:51.027061Z"},
         "userId": 3}], "type": "payment", "updatedAt": "2026-12-25T03:35:51.203396Z", "version": 1}}}, "attempts": 0,
         "createdAt": 819862848.796186, "groupId": 3, "id": "4EF25F09-5F00-49A6-A76D-E939D6AF169D"}
+        """#,
+        // Written by the version before groups and the profile could be changed offline.
+        "editSettlement": #"""
+        {"action": {"editSettlement": {"_0": {"amountCents": 600, "baseVersion": 1, "currency": "USD", "expenseId": 181,
+        "groupId": 9}, "base": {"amount": 5, "category": "payment", "createdAt": "2026-12-25T08:42:57.35506Z", "date":
+        "2026-12-24T12:00:00Z", "description": "Payment to John Doe", "groupId": 9, "id": 181, "paidBy": 2,
+        "paidByUser": {"avatarUrl": "https://example.com/2.png", "createdAt": "2026-12-25T08:34:27.204476Z", "email":
+        "jane@example.com", "id": 2, "name": "Jane Smith", "updatedAt": "2026-12-25T08:34:27.204476Z"}, "splits":
+        [{"amount": 5, "expenseId": 181, "id": 558, "user": {"avatarUrl": "https://example.com/2.png", "createdAt":
+        "2026-12-25T08:34:27.204476Z", "email": "jane@example.com", "id": 2, "name": "Jane Smith", "updatedAt":
+        "2026-12-25T08:34:27.204476Z"}, "userId": 2}, {"amount": -5, "expenseId": 181, "id": 559, "user": {"avatarUrl":
+        "https://example.com/1.png", "createdAt": "2026-12-25T08:34:27.204427Z", "email": "john@example.com", "id": 1,
+        "name": "John Doe", "updatedAt": "2026-12-25T08:34:27.204427Z"}, "userId": 1}], "type": "payment", "updatedAt":
+        "2026-12-25T08:42:57.35506Z", "version": 1}, "row": {"amount": 6, "category": "payment", "createdAt":
+        "2026-12-25T08:42:57.35506Z", "date": "2026-12-24T12:00:00Z", "description": "Payment to John Doe", "groupId":
+        9, "id": 181, "paidBy": 2, "paidByUser": {"avatarUrl": "https://example.com/2.png", "createdAt":
+        "2026-12-25T08:34:27.204476Z", "email": "jane@example.com", "id": 2, "name": "Jane Smith", "updatedAt":
+        "2026-12-25T08:34:27.204476Z"}, "splits": [{"amount": 6, "expenseId": 181, "id": 558, "user": {"avatarUrl":
+        "https://example.com/2.png", "createdAt": "2026-12-25T08:34:27.204476Z", "email": "jane@example.com", "id": 2,
+        "name": "Jane Smith", "updatedAt": "2026-12-25T08:34:27.204476Z"}, "userId": 2}, {"amount": -6, "expenseId":
+        181, "id": 559, "user": {"avatarUrl": "https://example.com/1.png", "createdAt": "2026-12-25T08:34:27.204427Z",
+        "email": "john@example.com", "id": 1, "name": "John Doe", "updatedAt": "2026-12-25T08:34:27.204427Z"}, "userId":
+        1}], "type": "payment", "updatedAt": "2026-12-25T08:42:57.35506Z", "version": 1}}}, "attempts": 6, "createdAt":
+        819881039.424386, "groupId": 9, "id": "911CCB25-A87E-4B76-AF8D-B426D388F9F1", "mayHaveLanded": true}
+        """#,
+        "editFollowing": #"""
+        {"action": {"editFollowing": {"_0": {"amountCents": 3600, "baseVersion": 1, "currency": "USD", "expenseId": 182,
+        "groupId": 9, "paidBy": 1, "reach": {"following": {"timeZone": "America/Sao_Paulo"}}, "splitMode": "equal",
+        "splits": [{"amountCents": 1200, "userId": 1}, {"amountCents": 1200, "userId": 2}]}, "base": {"amount": 30,
+        "category": "general", "createdAt": "2026-12-25T08:42:57.553304Z", "description": "Fuel", "groupId": 9, "id":
+        182, "paidBy": 1, "paidByUser": {"avatarUrl": "https://example.com/1.png", "createdAt":
+        "2026-12-25T08:34:27.204427Z", "email": "john@example.com", "id": 1, "name": "John Doe", "updatedAt":
+        "2026-12-25T08:34:27.204427Z"}, "recurringExpenseId": 1, "repeat": "weekly", "splitMode": "equal", "splits":
+        [{"amount": 10, "expenseId": 182, "id": 560, "user": {"avatarUrl": "https://example.com/1.png", "createdAt":
+        "2026-12-25T08:34:27.204427Z", "email": "john@example.com", "id": 1, "name": "John Doe", "updatedAt":
+        "2026-12-25T08:34:27.204427Z"}, "userId": 1}, {"amount": 10, "expenseId": 182, "id": 561, "user": {"avatarUrl":
+        "https://example.com/2.png", "createdAt": "2026-12-25T08:34:27.204476Z", "email": "jane@example.com", "id": 2,
+        "name": "Jane Smith", "updatedAt": "2026-12-25T08:34:27.204476Z"}, "userId": 2}], "type": "expense",
+        "updatedAt": "2026-12-25T08:42:57.553304Z", "version": 1}, "later": [], "row": {"amount": 36, "category":
+        "general", "createdAt": "2026-12-25T08:42:57.553304Z", "description": "Fuel", "groupId": 9, "id": 182, "paidBy":
+        1, "paidByUser": {"avatarUrl": "https://example.com/1.png", "createdAt": "2026-12-25T08:45:29Z", "email":
+        "john@example.com", "id": 1, "name": "John Doe", "updatedAt": "2026-12-25T08:45:29Z"}, "recurringExpenseId": 1,
+        "repeat": "weekly", "splitMode": "equal", "splits": [{"amount": 12, "expenseId": 182, "id": -18201, "user":
+        {"avatarUrl": "https://example.com/1.png", "createdAt": "2026-12-25T08:45:29Z", "email": "john@example.com",
+        "id": 1, "name": "John Doe", "updatedAt": "2026-12-25T08:45:29Z"}, "userId": 1}, {"amount": 12, "expenseId":
+        182, "id": -18202, "user": {"avatarUrl": "https://example.com/2.png", "createdAt": "2026-12-25T08:45:29Z",
+        "email": "jane@example.com", "id": 2, "name": "Jane Smith", "updatedAt": "2026-12-25T08:45:29Z"}, "userId": 2}],
+        "type": "expense", "updatedAt": "2026-12-25T08:45:29Z", "version": 1}}}, "attempts": 0, "createdAt":
+        819881129.384386, "groupId": 9, "id": "15CD6194-D82A-4079-B230-C6F068D40175"}
+        """#,
+        "deleteFollowing": #"""
+        {"action": {"deleteFollowing": {"base": {"amount": 30, "category": "general", "createdAt":
+        "2026-12-25T08:42:57.628407Z", "description": "Parking", "groupId": 9, "id": 183, "paidBy": 1, "paidByUser":
+        {"avatarUrl": "https://example.com/1.png", "createdAt": "2026-12-25T08:34:27.204427Z", "email":
+        "john@example.com", "id": 1, "name": "John Doe", "updatedAt": "2026-12-25T08:34:27.204427Z"},
+        "recurringExpenseId": 2, "repeat": "weekly", "splitMode": "equal", "splits": [{"amount": 10, "expenseId": 183,
+        "id": 563, "user": {"avatarUrl": "https://example.com/1.png", "createdAt": "2026-12-25T08:34:27.204427Z",
+        "email": "john@example.com", "id": 1, "name": "John Doe", "updatedAt": "2026-12-25T08:34:27.204427Z"}, "userId":
+        1}, {"amount": 10, "expenseId": 183, "id": 564, "user": {"avatarUrl": "https://example.com/2.png", "createdAt":
+        "2026-12-25T08:34:27.204476Z", "email": "jane@example.com", "id": 2, "name": "Jane Smith", "updatedAt":
+        "2026-12-25T08:34:27.204476Z"}, "userId": 2}], "type": "expense", "updatedAt": "2026-12-25T08:42:57.628407Z",
+        "version": 1}, "later": []}}, "attempts": 0, "createdAt": 819881262.212239, "groupId": 9, "id":
+        "D2818030-E6C1-408C-9D8D-B8D06AE2423B"}
         """#
     ]
 }

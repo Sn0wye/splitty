@@ -1,29 +1,28 @@
 import Foundation
 
-enum AvatarUploadStage: String, CaseIterable, Equatable {
-    case preparing
-    case uploading
-    case confirming
-}
-
 enum AvatarUploadState: Equatable {
     case idle
-    case inProgress(AvatarUploadStage)
+    case preparing
+    case uploading
     case done
-    case failed(AvatarUploadStage, String)
+    case failed(String)
 }
 
 @MainActor
 struct ProfileDataSource {
-    var update: (ProfileUpdate) async throws -> User
-    var createAvatarUpload: () async throws -> AvatarUpload
-    var uploadAvatar: (Data, AvatarUpload) async throws -> Void
+    /// Saves a new name or photo, or removes the photo. False when the change is kept on this
+    /// device to be sent later.
+    var save: (_ name: String?, _ photo: Data?, _ removesPhoto: Bool) async throws -> Bool
     var prepareAvatar: (Data, AvatarCrop) throws -> Data
 
     static let live = ProfileDataSource(
-        update: ProfileService.shared.update,
-        createAvatarUpload: ProfileService.shared.createAvatarUpload,
-        uploadAvatar: ProfileService.shared.uploadAvatar,
+        save: { name, photo, removesPhoto in
+            switch try await Outbox.shared.submitProfile(name: name, photo: photo, removesPhoto: removesPhoto) {
+            case .confirmed: return true
+            case .queued: return false
+            case .refused(let error): throw error
+            }
+        },
         prepareAvatar: AvatarImageProcessor.prepare
     )
 }
@@ -46,20 +45,23 @@ final class ProfileViewModel: ObservableObject {
     @Published var errorMessage: String?
 
     private let dataSource: ProfileDataSource
-    private let applyUser: (User) -> Void
     private var savedName: String
     private var retryInput: (Data, AvatarCrop)?
 
-    init(
-        user: User,
-        dataSource: ProfileDataSource = .live,
-        applyUser: ((User) -> Void)? = nil
-    ) {
+    init(user: User, dataSource: ProfileDataSource = .live) {
         self.user = user
         name = user.name
         savedName = user.name
         self.dataSource = dataSource
-        self.applyUser = applyUser ?? { AuthenticationManager.shared.updateCurrentUser($0) }
+    }
+
+    /// Follows the signed-in member as the app shows them, unsent changes included. A name
+    /// being typed stays.
+    func show(_ user: User) {
+        let isEditingName = hasUnsavedChanges
+        self.user = user
+        savedName = user.name
+        if !isEditingName { name = user.name }
     }
 
     var trimmedName: String {
@@ -82,8 +84,7 @@ final class ProfileViewModel: ObservableObject {
     }
 
     var isUploadingAvatar: Bool {
-        if case .inProgress = uploadState { return true }
-        return false
+        uploadState == .preparing || uploadState == .uploading
     }
 
     var isChangingAvatar: Bool { isUploadingAvatar || isRemovingAvatar }
@@ -100,9 +101,10 @@ final class ProfileViewModel: ObservableObject {
         defer { isSaving = false }
 
         do {
-            apply(try await dataSource.update(ProfileUpdate(name: trimmedName)))
-            name = user.name
-            savedName = user.name
+            let name = trimmedName
+            _ = try await dataSource.save(name, nil, false)
+            self.name = name
+            savedName = name
         } catch where error.isCancellation {
             return
         } catch {
@@ -114,27 +116,19 @@ final class ProfileViewModel: ObservableObject {
         guard !isBusy else { return }
         retryInput = (sourceData, crop)
         errorMessage = nil
-        var stage = AvatarUploadStage.preparing
 
         do {
-            uploadState = .inProgress(.preparing)
-            let data = try dataSource.prepareAvatar(sourceData, crop)
-            let slot = try await dataSource.createAvatarUpload()
-
-            stage = .uploading
-            uploadState = .inProgress(.uploading)
-            try await dataSource.uploadAvatar(data, slot)
-
-            stage = .confirming
-            uploadState = .inProgress(.confirming)
-            let updated = try await dataSource.update(ProfileUpdate(avatarKey: .set(slot.key)))
-            apply(updated)
+            uploadState = .preparing
+            let photo = try dataSource.prepareAvatar(sourceData, crop)
+            uploadState = .uploading
+            let isSent = try await dataSource.save(nil, photo, false)
             retryInput = nil
-            uploadState = .done
+            // A photo that waits is said to by the outbox, for as long as it does.
+            uploadState = isSent ? .done : .idle
         } catch where error.isCancellation {
             uploadState = .idle
         } catch {
-            uploadState = .failed(stage, error.displayMessage)
+            uploadState = .failed(error.displayMessage)
         }
     }
 
@@ -150,16 +144,12 @@ final class ProfileViewModel: ObservableObject {
         defer { isRemovingAvatar = false }
 
         do {
-            apply(try await dataSource.update(ProfileUpdate(avatarKey: .remove)))
+            _ = try await dataSource.save(nil, nil, true)
+            uploadState = .idle
         } catch where error.isCancellation {
             return
         } catch {
             errorMessage = error.displayMessage
         }
-    }
-
-    private func apply(_ updatedUser: User) {
-        user = updatedUser
-        applyUser(updatedUser)
     }
 }

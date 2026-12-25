@@ -1,8 +1,8 @@
 # Offline writes: client ids, row versions, and a delete that wins
 
 The app is sold for trips, which is exactly when there is no network, yet every write needed
-one. The iOS client now keeps each group on disk and queues expense and settlement writes
-while offline, sending them when the network returns. A write sent hours later, perhaps
+one. The iOS client now keeps each group on disk and queues what the member does while
+offline, sending them when the network returns. A write sent hours later, perhaps
 twice because an answer was lost, against a row another member has since changed, has to
 stay correct. The server makes that possible with three columns on `Expense`, one on `Group`
 and a few error codes, and the client decides the rest.
@@ -141,8 +141,40 @@ network, where showing the server's figures online would make the numbers move w
 syncs. The last Plans answer and the member's own profile are kept on disk and shown until a
 read succeeds.
 
-Writes that cannot be queued safely stay online-only: creating an expense that repeats (it
-may not start before today), group and membership changes, invites, and profile changes.
+**Group details, leaving, removing a member and the profile are queued too.** None of them
+carries a version or a client id. The server applies each one as it stands, so sending it
+twice does no harm, and the last write wins. A group edit sends only the fields the member
+changed. What the app shows is the last copy the server gave with the queued changes laid on
+top; a write that needs the member is left out of that, so a refused change disappears on its
+own. The rules:
+
+- **The currency keeps its place in the queue.** An amount goes out in the currency the group
+  has when it arrives, so no write is folded into another across a queued change of currency.
+  Amounts in the new currency wait if the change itself is waiting. An amount made before the
+  change that is still here once it lands, because it needs the member, follows the group to
+  the new currency, as the rows on the server do (ADR 0007).
+- **A leave goes last.** Nobody can send a member's writes once they are out. Anything done in
+  the group goes ahead of the leave, and the leave waits while one of those writes needs the
+  member. The group is hidden meanwhile, but its copy is kept, and **Unsent changes** on the
+  groups list shows what is waiting. A removal waits for the group's earlier writes in the
+  same way. The copy is deleted when the server confirms the leave.
+- **An outstanding balance refuses a leave or a removal.** The group or the member comes back
+  with a notice saying why, and the member can try again or drop the change. Trying again puts
+  it behind whatever was done since, such as the payment that settles the balance.
+  `balances_pending` is not a refusal: it is sent again later.
+- **An answer can mean it already landed.** `403` to a leave says the member is out already,
+  and `404` to a removal says the same of the other member. Both count as done. `403` to a
+  removal says the member removing has lost access, which is a real refusal.
+- **A new photo is a file beside the store** until the server has it. The upload URL expires,
+  so it is asked for at each send. The name and the photo are one write, sent whole each time.
+- A membership or profile write that fails on its own waits on its own timer and does not hold
+  up the rest of the queue.
+
+**What needs a connection says so.** Signing in, creating an invite, looking up or accepting
+one, and deactivating or deleting the account are never queued. Each needs an answer from the
+server before the member can go on, or ends the session the queue belongs to. Without a
+network they change nothing and say that they need one. Creating a group, and creating an
+expense that repeats (it may not start before today), are still online-only.
 
 ## Consequences
 

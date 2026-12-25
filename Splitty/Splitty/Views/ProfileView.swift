@@ -4,6 +4,8 @@ import UIKit
 
 struct ProfileView: View {
     @StateObject private var viewModel: ProfileViewModel
+    @ObservedObject private var authManager = AuthenticationManager.shared
+    @ObservedObject private var outbox = Outbox.shared
     @Environment(\.dismiss) private var dismiss
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var cropCandidate: CropCandidate?
@@ -70,7 +72,7 @@ struct ProfileView: View {
                 }
                 .disabled(!viewModel.canChangeAvatar)
 
-                if case .failed(_, let message) = viewModel.uploadState {
+                if case .failed(let message) = viewModel.uploadState {
                     Label {
                         Text(message)
                     } icon: {
@@ -95,7 +97,7 @@ struct ProfileView: View {
                 }
             }
 
-            Section(L10n.Profile.title) {
+            Section {
                 TextField(L10n.Profile.name, text: $viewModel.name)
                     .textContentType(.name)
                     .autocorrectionDisabled()
@@ -115,6 +117,10 @@ struct ProfileView: View {
                 }
 
                 LabeledContent(L10n.Profile.email, value: viewModel.user.email)
+            } header: {
+                Text(L10n.Profile.title)
+            } footer: {
+                unsentStatus
             }
         }
         .scrollContentBackground(.hidden)
@@ -136,6 +142,9 @@ struct ProfileView: View {
                 }
                 .disabled(!viewModel.canSave)
             }
+        }
+        .onChange(of: authManager.currentUser, initial: true) { _, user in
+            if let user { viewModel.show(user) }
         }
         .onChange(of: selectedPhoto) { _, item in
             guard let item else { return }
@@ -175,10 +184,22 @@ struct ProfileView: View {
     private var uploadStatus: String? {
         switch viewModel.uploadState {
         case .idle, .failed: nil
-        case .inProgress(.preparing): L10n.Profile.preparing
-        case .inProgress(.uploading): L10n.Profile.uploading
-        case .inProgress(.confirming): L10n.Profile.confirming
+        case .preparing: L10n.Profile.preparing
+        case .uploading: L10n.Profile.uploading
         case .done: L10n.Profile.updated
+        }
+    }
+
+    /// Whether the name or photo shown is only on this iPhone so far, or was refused.
+    @ViewBuilder
+    private var unsentStatus: some View {
+        if let write = outbox.writes.last(where: { $0.profileEdit != nil }) {
+            if case .refused(let message) = write.problem {
+                ErrorNotice(message: message)
+                    .padding(.top, 12)
+            } else if !viewModel.isUploadingAvatar, !viewModel.isSaving {
+                Label(outbox.isSending(write) ? L10n.Sync.sending : L10n.Sync.rowWaiting, systemImage: "clock")
+            }
         }
     }
 

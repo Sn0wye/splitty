@@ -60,7 +60,7 @@ struct QueuedPaymentEditTests {
         outbox.enqueue(write)
         await waitUntil { outbox.writes.first?.attempts == 1 }
 
-        outbox.enqueue(edit(write.row, cents: 700))
+        outbox.enqueue(edit(write.row!, cents: 700))
 
         #expect(outbox.writes.count == 1)
         #expect(outbox.writes[0].nets == [1: 700, 2: -700])
@@ -81,7 +81,7 @@ struct QueuedPaymentEditTests {
         outbox.enqueue(write)
         await waitUntil { outbox.writes.first?.attempts == 1 }
 
-        outbox.enqueue(edit(write.row, cents: 700))
+        outbox.enqueue(edit(write.row!, cents: 700))
 
         #expect(outbox.writes.count == 2)
         // Together they move the balance by the edited amount.
@@ -106,7 +106,7 @@ struct QueuedPaymentEditTests {
 
         outbox.enqueue(edit(base, cents: 700))
         await waitUntil { outbox.writes.first?.attempts == 1 }
-        outbox.enqueue(edit(outbox.writes[0].row, date: later))
+        outbox.enqueue(edit(outbox.writes[0].row!, date: later))
 
         #expect(outbox.writes.count == 1)
         #expect(outbox.writes[0].nets == [1: -300, 2: 300])
@@ -140,7 +140,7 @@ struct QueuedPaymentEditTests {
         outbox.enqueue(edit(base, cents: 700))
         await waitUntil { outbox.writes.first?.attempts == 1 }
 
-        outbox.enqueue(PendingWrite(id: UUID(), groupId: 1, action: .deleteSettlement(base: outbox.writes[0].row)))
+        outbox.enqueue(PendingWrite(id: UUID(), groupId: 1, action: .deleteSettlement(base: outbox.writes[0].row!)))
 
         #expect(outbox.writes.map(\.isDelete) == [true])
         #expect(outbox.writes[0].nets == [1: -1_000, 2: 1_000])
@@ -156,9 +156,9 @@ struct QueuedPaymentEditTests {
         let write = settle(outbox)
         outbox.enqueue(write)
         await waitUntil { outbox.writes.first?.attempts == 1 }
-        outbox.enqueue(edit(write.row, cents: 700))
+        outbox.enqueue(edit(write.row!, cents: 700))
 
-        outbox.enqueue(PendingWrite(id: UUID(), groupId: 1, action: .deleteSettlement(base: outbox.writes[0].row)))
+        outbox.enqueue(PendingWrite(id: UUID(), groupId: 1, action: .deleteSettlement(base: outbox.writes[0].row!)))
 
         #expect(outbox.writes.isEmpty)
     }
@@ -354,7 +354,7 @@ struct QueuedFollowingTests {
         outbox.enqueue(plainEdit(shown.first { $0.id == 103 }!, description: "Deep clean"))
         outbox.enqueue(plainEdit(shown.first { $0.id == 101 }!, description: "First clean"))
 
-        server.updateAnswers = [following.row, week(2), week(0)].map { .success(numbered($0, version: 2)) }
+        server.updateAnswers = [following.row!, week(2), week(0)].map { .success(numbered($0, version: 2)) }
         outbox.resume()
         await waitUntil { outbox.writes.isEmpty }
 
@@ -370,10 +370,10 @@ struct QueuedFollowingTests {
         server.updateAnswers = [.failure(answerLost)]
         outbox.enqueue(plainEdit(week(1), description: "Mine"))
         await waitUntil { outbox.writes.first?.attempts == 1 }
-        outbox.enqueue(plainEdit(outbox.writes[0].row, description: "Mine again"))
+        outbox.enqueue(plainEdit(outbox.writes[0].row!, description: "Mine again"))
         #expect(outbox.writes.count == 2)
 
-        let theirs = numbered(plainEdit(week(1), description: "Theirs").row, version: 3)
+        let theirs = numbered(plainEdit(week(1), description: "Theirs").row!, version: 3)
         server.updateAnswers = [.success(theirs), .failure(APIError.versionConflict(current: theirs, message: nil))]
         outbox.resume()
         await waitUntil { outbox.writes.first?.problem != nil }
@@ -387,7 +387,7 @@ struct QueuedFollowingTests {
     @Test func anyChangeByAnotherMemberMakesAFollowingEditWait() async {
         let server = FakeServer()
         let outbox = makeOutbox(server)
-        let theirs = numbered(plainEdit(week(1), description: "Theirs").row, version: 2)
+        let theirs = numbered(plainEdit(week(1), description: "Theirs").row!, version: 2)
         server.updateAnswers = [.failure(APIError.versionConflict(current: theirs, message: nil))]
 
         _ = await outbox.submit(edit(from: 1, raiseTo40))
@@ -496,14 +496,14 @@ struct QueuedFollowingTests {
         server.updateAnswers = [.success(week(2))]
         outbox.discard(following.id)
 
-        #expect(outbox.writes.map(\.row.amount) == [30])
-        #expect(outbox.writes.map(\.row.description) == ["Deep clean"])
+        #expect(outbox.writes.map(\.row!.amount) == [30])
+        #expect(outbox.writes.map(\.row!.description) == ["Deep clean"])
     }
 
     @Test func aLaterEditWaitsBehindAConflictOnItsRow() async {
         let server = FakeServer()
         let outbox = makeOutbox(server)
-        let theirs = numbered(plainEdit(week(1), description: "Theirs").row, version: 2)
+        let theirs = numbered(plainEdit(week(1), description: "Theirs").row!, version: 2)
         server.updateAnswers = [.failure(APIError.versionConflict(current: theirs, message: nil))]
         let following = edit(from: 1, raiseTo40)
         _ = await outbox.submit(following)

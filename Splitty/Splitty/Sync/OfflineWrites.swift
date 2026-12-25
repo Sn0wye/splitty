@@ -1,5 +1,30 @@
 import Foundation
 
+/// The changes to a group that go through the outbox. Each throws what the server refused on
+/// the first send, so the screen that asked can say why.
+extension Outbox {
+    /// `base` is the group as the member saw it. Only what differs is sent, so an edit never
+    /// undoes another member's change to the rest (last write wins, field by field).
+    func edit(_ groupId: Int, to edit: GroupEdit, from base: GroupEdit) async throws {
+        let changes = edit.changes(against: base)
+        guard !changes.isEmpty else { return }
+        try await send(.editGroup(changes, base: base), groupId: groupId)
+    }
+
+    func leave(_ group: Group) async throws {
+        try await send(.leaveGroup(name: group.name), groupId: group.id)
+    }
+
+    func remove(_ member: GroupMember, from groupId: Int) async throws {
+        try await send(.removeMember(member), groupId: groupId)
+    }
+
+    private func send(_ action: PendingWrite.Action, groupId: Int) async throws {
+        let write = PendingWrite(id: UUID(), groupId: groupId, action: action)
+        if case .refused(let error) = await submit(write) { throw error }
+    }
+}
+
 /// The money writes that go through the outbox, so they work without a network and are
 /// safe to send twice (ADR 0008). What cannot be queued safely still goes straight to the
 /// server: an expense that repeats, since its start may not be before today when it finally

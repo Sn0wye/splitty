@@ -8,15 +8,13 @@ struct ProfileViewModelTests {
     @Test func saveGateRequiresAChangedValidNameAndClosesDuringSave() async {
         var viewModel: ProfileViewModel!
         let source = ProfileDataSource(
-            update: { update in
+            save: { _, _, _ in
                 #expect(viewModel.canSave == false)
-                return Self.updatedUser(name: update.name ?? "Gabriel")
+                return true
             },
-            createAvatarUpload: { Self.slot },
-            uploadAvatar: { _, _ in },
             prepareAvatar: { _, _ in Data() }
         )
-        viewModel = ProfileViewModel(user: Self.user, dataSource: source, applyUser: { _ in })
+        viewModel = ProfileViewModel(user: Self.user, dataSource: source)
 
         #expect(viewModel.canSave == false)
         viewModel.name = "   "
@@ -33,21 +31,44 @@ struct ProfileViewModelTests {
     @Test func trimsTheSavedNameAndCapsTypingAtSixtyCharacters() async {
         var submittedName: String?
         let source = ProfileDataSource(
-            update: { update in
-                submittedName = update.name
-                return Self.updatedUser(name: update.name ?? "Gabriel")
+            save: { name, _, _ in
+                submittedName = name
+                return true
             },
-            createAvatarUpload: { Self.slot },
-            uploadAvatar: { _, _ in },
             prepareAvatar: { _, _ in Data() }
         )
-        let viewModel = ProfileViewModel(user: Self.user, dataSource: source, applyUser: { _ in })
+        let viewModel = ProfileViewModel(user: Self.user, dataSource: source)
 
         viewModel.name = String(repeating: "a", count: 60) + "   "
         #expect(viewModel.name.count == 60)
         await viewModel.save()
 
         #expect(submittedName == String(repeating: "a", count: 60))
+    }
+
+    @Test func aRefusedNameStaysInTheFieldWithTheReason() async {
+        let source = ProfileDataSource(save: { _, _, _ in throw ProfileTestError.failed }, prepareAvatar: { _, _ in Data() })
+        let viewModel = ProfileViewModel(user: Self.user, dataSource: source)
+        viewModel.name = "Gabriel Snow"
+
+        await viewModel.save()
+
+        #expect(viewModel.errorMessage == "Upload failed")
+        #expect(viewModel.name == "Gabriel Snow")
+        #expect(viewModel.canSave)
+    }
+
+    @Test func aProfileThatChangesUnderneathKeepsANameBeingTyped() {
+        let viewModel = ProfileViewModel(user: Self.user, dataSource: .unused)
+
+        viewModel.show(Self.updatedUser(name: "Gabi"))
+        #expect(viewModel.name == "Gabi")
+        #expect(!viewModel.hasUnsavedChanges)
+
+        viewModel.name = "Gabriel S"
+        viewModel.show(Self.updatedUser(name: "Gabriel Snow"))
+        #expect(viewModel.name == "Gabriel S")
+        #expect(viewModel.hasUnsavedChanges)
     }
 
     @Test func unsavedChangesTrackTheNameDraft() {
@@ -95,76 +116,47 @@ struct ProfileViewModelTests {
         #expect(display.avatarURL == URL(string: "https://img.example/new.jpg"))
     }
 
-    @Test func applyingASaveUpdatesAuthenticationManagersCurrentUser() async {
-        let manager = AuthenticationManager(source: ProfileAuthenticationSource())
-        manager.login(user: Self.user)
-        let source = ProfileDataSource(
-            update: { update in Self.updatedUser(name: update.name ?? "Gabriel") },
-            createAvatarUpload: { Self.slot },
-            uploadAvatar: { _, _ in },
-            prepareAvatar: { _, _ in Data() }
-        )
-        let viewModel = ProfileViewModel(user: Self.user, dataSource: source, applyUser: manager.updateCurrentUser)
-        viewModel.name = "Gabriel Snow"
-
-        await viewModel.save()
-
-        #expect(manager.currentUser?.name == "Gabriel Snow")
-    }
-
-    @Test func uploadMovesThroughEveryStageAndUpdatesTheSignedInUser() async {
+    @Test(arguments: [true, false])
+    func anUploadSaysItIsDoneOnlyOnceSent(isSent: Bool) async {
         var viewModel: ProfileViewModel!
-        var appliedUser: User?
         let source = ProfileDataSource(
-            update: { update in
-                #expect(viewModel.uploadState == .inProgress(.confirming))
-                #expect(update.avatarKey == .set("avatars/1/photo.jpg"))
-                return Self.updatedUser(name: "Gabriel", avatarURL: URL(string: "https://img.example/photo.jpg"))
-            },
-            createAvatarUpload: {
-                #expect(viewModel.uploadState == .inProgress(.preparing))
-                return Self.slot
-            },
-            uploadAvatar: { data, slot in
-                #expect(viewModel.uploadState == .inProgress(.uploading))
-                #expect(data == Data([1, 2, 3]))
-                #expect(slot == Self.slot)
+            save: { name, photo, removesPhoto in
+                #expect(viewModel.uploadState == .uploading)
+                #expect(name == nil)
+                #expect(photo == Data([1, 2, 3]))
+                #expect(!removesPhoto)
+                return isSent
             },
             prepareAvatar: { _, _ in
-                #expect(viewModel.uploadState == .inProgress(.preparing))
+                #expect(viewModel.uploadState == .preparing)
                 return Data([1, 2, 3])
             }
         )
-        viewModel = ProfileViewModel(user: Self.user, dataSource: source) { appliedUser = $0 }
+        viewModel = ProfileViewModel(user: Self.user, dataSource: source)
 
         await viewModel.uploadAvatar(Data([9]), crop: .fullImage)
 
-        #expect(viewModel.uploadState == .done)
-        #expect(viewModel.user.avatarURL == URL(string: "https://img.example/photo.jpg"))
-        #expect(appliedUser?.avatarURL == viewModel.user.avatarURL)
+        #expect(viewModel.uploadState == (isSent ? .done : .idle))
+        #expect(!viewModel.canRetryUpload)
     }
 
-    @Test(arguments: AvatarUploadStage.allCases)
-    func aFailureAtEveryUploadStepCanBeRetried(stage: AvatarUploadStage) async {
+    @Test(arguments: [true, false])
+    func aFailedUploadCanBeRetried(failsPreparing: Bool) async {
         var shouldFail = true
         let source = ProfileDataSource(
-            update: { _ in
-                if stage == .confirming, shouldFail { throw ProfileTestError.failed }
-                return Self.updatedUser(name: "Gabriel")
+            save: { _, _, _ in
+                if !failsPreparing, shouldFail { throw ProfileTestError.failed }
+                return true
             },
-            createAvatarUpload: {
-                if stage == .preparing, shouldFail { throw ProfileTestError.failed }
-                return Self.slot
-            },
-            uploadAvatar: { _, _ in
-                if stage == .uploading, shouldFail { throw ProfileTestError.failed }
-            },
-            prepareAvatar: { _, _ in Data([1]) }
+            prepareAvatar: { _, _ in
+                if failsPreparing, shouldFail { throw ProfileTestError.failed }
+                return Data([1])
+            }
         )
-        let viewModel = ProfileViewModel(user: Self.user, dataSource: source, applyUser: { _ in })
+        let viewModel = ProfileViewModel(user: Self.user, dataSource: source)
 
         await viewModel.uploadAvatar(Data([9]), crop: .fullImage)
-        #expect(viewModel.uploadState == .failed(stage, "Upload failed"))
+        #expect(viewModel.uploadState == .failed("Upload failed"))
         #expect(viewModel.canRetryUpload)
 
         shouldFail = false
@@ -172,25 +164,11 @@ struct ProfileViewModelTests {
         #expect(viewModel.uploadState == .done)
     }
 
-    @Test func removingAnAvatarSendsAnExplicitNullAndUpdatesTheSignedInUser() async {
-        var requestBody: [String: Any] = [:]
-        var appliedUser: User?
-        let source = ProfileDataSource(
-            update: { update in
-                requestBody = update.body
-                return Self.updatedUser(name: "Gabriel", avatarURL: URL(string: "https://dicebear.example/fallback.png"))
-            },
-            createAvatarUpload: { Self.slot },
-            uploadAvatar: { _, _ in },
-            prepareAvatar: { _, _ in Data() }
-        )
-        let viewModel = ProfileViewModel(user: Self.user, dataSource: source) { appliedUser = $0 }
+    @Test func removingAnAvatarSendsAnExplicitNull() {
+        let body = ProfileUpdate(avatarKey: .remove).body
 
-        await viewModel.removeAvatar()
-
-        #expect(requestBody.keys.sorted() == ["avatarKey"])
-        #expect(requestBody["avatarKey"] is NSNull)
-        #expect(appliedUser?.avatarURL == URL(string: "https://dicebear.example/fallback.png"))
+        #expect(body.keys.sorted() == ["avatarKey"])
+        #expect(body["avatarKey"] is NSNull)
     }
 
     fileprivate static let user = User(
@@ -200,13 +178,6 @@ struct ProfileViewModelTests {
         avatarURL: URL(string: "https://img.example/old.jpg"),
         createdAt: "",
         updatedAt: ""
-    )
-
-    fileprivate static let slot = AvatarUpload(
-        key: "avatars/1/photo.jpg",
-        uploadURL: URL(string: "https://storage.example/upload")!,
-        contentType: "image/jpeg",
-        maxBytes: 2_000_000
     )
 
     private static func updatedUser(name: String, avatarURL: URL? = nil) -> User {
@@ -227,18 +198,6 @@ private enum ProfileTestError: LocalizedError {
     var errorDescription: String? { "Upload failed" }
 }
 
-@MainActor
-private struct ProfileAuthenticationSource: AuthenticationSource {
-    func isAuthenticated() -> Bool { true }
-    func currentUser() async throws -> User { ProfileViewModelTests.user }
-    func logout() {}
-}
-
 private extension ProfileDataSource {
-    static let unused = ProfileDataSource(
-        update: { _ in ProfileViewModelTests.user },
-        createAvatarUpload: { ProfileViewModelTests.slot },
-        uploadAvatar: { _, _ in },
-        prepareAvatar: { _, _ in Data() }
-    )
+    static let unused = ProfileDataSource(save: { _, _, _ in true }, prepareAvatar: { _, _ in Data() })
 }

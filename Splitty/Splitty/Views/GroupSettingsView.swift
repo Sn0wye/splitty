@@ -9,34 +9,18 @@ struct GroupSettingsView: View {
     let group: GroupDetail
     let expenses: [Expense]
     let currentUserId: Int
+    /// Keeps the changes made here when there is no network. Nil sends them straight to the server.
+    var outbox: Outbox? = nil
     let onGroupSaved: () -> Void
     let onGroupUnavailable: (String) -> Void
     let onGroupExited: (String?) -> Void
 
     @State private var showingEditSheet = false
     @ObservedObject private var authManager = AuthenticationManager.shared
-    @State private var members: [GroupMember]
     @State private var selectedMember: GroupMember?
     @State private var showingLeaveAlert = false
     @State private var isLeaving = false
     @State private var leaveErrorMessage: String?
-
-    init(
-        group: GroupDetail,
-        expenses: [Expense],
-        currentUserId: Int,
-        onGroupSaved: @escaping () -> Void,
-        onGroupUnavailable: @escaping (String) -> Void,
-        onGroupExited: @escaping (String?) -> Void
-    ) {
-        self.group = group
-        self.expenses = expenses
-        self.currentUserId = currentUserId
-        self.onGroupSaved = onGroupSaved
-        self.onGroupUnavailable = onGroupUnavailable
-        self.onGroupExited = onGroupExited
-        _members = State(initialValue: group.members)
-    }
 
     var body: some View {
         List {
@@ -85,7 +69,7 @@ struct GroupSettingsView: View {
         .toolbarBackground(Color("background"), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .sheet(isPresented: $showingEditSheet) {
-            GroupFormSheet(group: group) { _ in
+            GroupFormSheet(group: group, outbox: outbox) { _ in
                 onGroupSaved()
             }
         }
@@ -93,10 +77,8 @@ struct GroupSettingsView: View {
             MemberDetailSheet(
                 groupId: group.id,
                 member: member,
-                onRemoved: {
-                    members.removeAll { $0.userId == member.userId }
-                    onGroupSaved()
-                },
+                outbox: outbox,
+                onRemoved: onGroupSaved,
                 onGroupUnavailable: onGroupUnavailable
             )
         }
@@ -156,8 +138,8 @@ struct GroupSettingsView: View {
     }
 
     private var orderedMembers: [GroupMember] {
-        members.filter { $0.userId == currentUserId }
-            + members.filter { $0.userId != currentUserId }
+        group.members.filter { $0.userId == currentUserId }
+            + group.members.filter { $0.userId != currentUserId }
     }
 
     @ViewBuilder
@@ -195,6 +177,7 @@ struct GroupSettingsView: View {
 private struct MemberDetailSheet: View {
     let groupId: Int
     let member: GroupMember
+    let outbox: Outbox?
     let onRemoved: () -> Void
     let onGroupUnavailable: (String) -> Void
 
@@ -256,7 +239,11 @@ private struct MemberDetailSheet: View {
         Task {
             defer { isRemoving = false }
             do {
-                try await GroupService.shared.removeMember(groupId: groupId, userId: member.userId)
+                if let outbox {
+                    try await outbox.remove(member, from: groupId)
+                } else {
+                    try await GroupService.shared.removeMember(groupId: groupId, userId: member.userId)
+                }
                 dismiss()
                 onRemoved()
             } catch {
@@ -273,7 +260,7 @@ private struct MemberDetailSheet: View {
 
 private extension GroupSettingsView {
     private var leaveCopy: LeaveCopy {
-        LeaveCopy(memberCount: members.count, groupName: group.name)
+        LeaveCopy(memberCount: group.members.count, groupName: group.name)
     }
 
     private func leaveGroup() async {
@@ -282,7 +269,11 @@ private extension GroupSettingsView {
         defer { isLeaving = false }
 
         do {
-            try await GroupService.shared.leave(groupId: group.id)
+            if let outbox {
+                try await outbox.leave(group)
+            } else {
+                try await GroupService.shared.leave(groupId: group.id)
+            }
             onGroupExited(nil)
         } catch {
             let membershipError = MembershipError(error)

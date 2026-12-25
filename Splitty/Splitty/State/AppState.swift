@@ -70,6 +70,7 @@ final class AppState: ObservableObject {
     @Published private(set) var exitedGroupId: Int?
     let groupSessions: GroupSessionStore
     private var sessionChanges: AnyCancellable?
+    private var confirmedLeaves: AnyCancellable?
 
     var signedInUserId: Int? { groupSessions.signedInUserId }
     var currentGroupId: Int? { groupSessions.currentGroupId }
@@ -78,6 +79,12 @@ final class AppState: ObservableObject {
         self.groupSessions = groupSessions ?? GroupSessionStore(outbox: .shared)
         sessionChanges = self.groupSessions.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
+        }
+        // A leave sent from Unsent changes, or on its own later, can land while the group is open.
+        confirmedLeaves = self.groupSessions.outbox?.events.sink { [weak self] event in
+            guard let self, case .confirmed(let write, _) = event, write.isLeave,
+                  let id = write.groupId, groupsPath.contains(id) else { return }
+            exitGroup(id)
         }
     }
 
@@ -107,9 +114,11 @@ final class AppState: ObservableObject {
         showGroupList()
     }
 
+    /// The member left the group, or found out it is gone. While a leave is still waiting to
+    /// be sent, the outbox is what hides the group, so a refusal brings it back.
     func exitGroup(_ id: Int, message: String? = nil) {
         groupNotice = message
-        exitedGroupId = id
+        exitedGroupId = groupSessions.outbox?.isLeaving(id) == true ? nil : id
         groupSessions.remove(id)
         showGroupList()
     }
@@ -122,7 +131,7 @@ final class AppState: ObservableObject {
             return .resolve(groups: [group], currentGroupId: currentGroupId)
         }
         let saved = groupSessions.outbox?.cache?.groups?.groups ?? []
-        let groups: [Group]
+        var groups: [Group]
         if groupSessions.outbox?.isOnline == false, !saved.isEmpty {
             groups = saved
         } else {
@@ -132,6 +141,7 @@ final class AppState: ObservableObject {
                 groups = saved
             }
         }
+        groups = groupSessions.outbox?.shown(groups) ?? groups
         return .resolve(groups: groups, currentGroupId: currentGroupId)
     }
 }

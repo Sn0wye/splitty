@@ -149,7 +149,6 @@ enum L10n {
         static var errorTitle: String { text("profile.error_title", default: "Profile error") }
         static var preparing: String { text("profile.preparing", default: "Preparing photo...") }
         static var uploading: String { text("profile.uploading", default: "Uploading photo...") }
-        static var confirming: String { text("profile.confirming", default: "Finishing upload...") }
         static var updated: String { text("profile.updated", default: "Photo updated") }
         static var invalidImage: String {
             text(
@@ -217,12 +216,6 @@ enum L10n {
             text(
                 "login.generic_error",
                 default: "Something went wrong signing you in. Try again in a moment."
-            )
-        }
-        static var network: String {
-            text(
-                "login.network",
-                default: "Couldn't reach Splitty. Check your connection and try again."
             )
         }
     }
@@ -909,6 +902,64 @@ enum L10n {
             text("sync.sign_out_unsent_message", default: "\(count) changes made on this iPhone have not been sent. Signing out deletes them.")
         }
         static var signOutAnyway: String { text("sync.sign_out_anyway", default: "Sign out and delete") }
+        static var kindGroup: String {
+            text("sync.kind_group", default: "Group details")
+        }
+        static var newPhoto: String {
+            text("sync.new_photo", default: "New photo")
+        }
+        static var photoRemoved: String {
+            text("sync.photo_removed", default: "Photo removed")
+        }
+        static var waitsForAbove: String {
+            text("sync.waits_for_above", default: "Waiting for the changes above")
+        }
+        static var stayInGroup: String {
+            text("sync.stay_in_group", default: "Stay in the group")
+        }
+        static var keepMember: String {
+            text("sync.keep_member", default: "Keep in the group")
+        }
+        static func leaveRefused(_ group: String) -> String {
+            format("sync.leave_refused", default: "You are still in %@. Settle your balance there before you leave.", group)
+        }
+        static func leaveFailed(_ group: String, _ reason: String) -> String {
+            format("sync.leave_failed", default: "You are still in %1$@. %2$@", group, reason)
+        }
+        static func removalRefused(_ member: String) -> String {
+            format("sync.removal_refused", default: "%@ is still in the group. Their balance has to be settled first.", member)
+        }
+        static func removalFailed(_ member: String, _ reason: String) -> String {
+            format("sync.removal_failed", default: "%1$@ is still in the group. %2$@", member, reason)
+        }
+        static var problemYourBalance: String {
+            text("sync.problem_your_balance", default: "You have a balance in this group. Settle it, then try again.")
+        }
+        static var problemTheirBalance: String {
+            text("sync.problem_their_balance", default: "This member has a balance in this group. Settle it, then try again.")
+        }
+        static func closeAccountUnsent(_ count: Int) -> String {
+            text("sync.close_account_unsent", default: "\(count) changes made on this iPhone have not been sent. Closing your account deletes them.")
+        }
+    }
+
+    /// What each action that is never queued says without a connection (ADR 0008).
+    enum NeedsConnection {
+        static var signIn: String {
+            text("offline.sign_in", default: "Signing in needs an internet connection. Connect and try again.")
+        }
+        static var createInvite: String {
+            text("offline.create_invite", default: "Creating an invite needs an internet connection. Connect and try again.")
+        }
+        static var join: String {
+            text("offline.join", default: "Joining a group needs an internet connection. Connect and try again.")
+        }
+        static var deactivate: String {
+            text("offline.deactivate", default: "Deactivating your account needs an internet connection. Connect and try again.")
+        }
+        static var delete: String {
+            text("offline.delete", default: "Deleting your account needs an internet connection. Connect and try again.")
+        }
     }
 
     enum Errors {

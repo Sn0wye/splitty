@@ -266,6 +266,13 @@ extension Error {
         (self as? APIError)?.displayMessage ?? localizedDescription
     }
 
+    /// `displayMessage`, except that a lost connection says what it was needed for: some things
+    /// are never queued, and that has to be clear when they fail (ADR 0008).
+    func displayMessage(needsConnection: String) -> String {
+        if case .networkError = self as? APIError { return needsConnection }
+        return displayMessage
+    }
+
     /// Task cancellation can arrive directly or wrapped by an older networking call.
     /// Either shape means the caller should stop quietly rather than show an error.
     var isCancellation: Bool {
@@ -324,6 +331,10 @@ struct GroupMutationResponse: Codable, Identifiable {
     let id: Int
     let name: String
     let description: String?
+    var currency: Currency? = nil
+
+    /// The group's details as the server has them now.
+    var details: GroupEdit { GroupEdit(name: name, description: description, currency: currency) }
 }
 
 typealias GroupDetail = Group

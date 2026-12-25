@@ -7221,35 +7221,6 @@
         }
       }
     },
-    "login.network" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Couldn't reach Splitty. Check your connection and try again."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se ha podido conectar con Splitty. Comprueba la conexión e inténtalo de nuevo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Impossible de joindre Splitty. Vérifiez votre connexion et réessayez."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Não foi possível acessar o Splitty. Verifique sua conexão e tente novamente."
-          }
-        }
-      }
-    },
     "login.setup_error" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7362,6 +7333,151 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Divida despesas, acerte as contas."
+          }
+        }
+      }
+    },
+    "offline.create_invite" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Creating an invite needs an internet connection. Connect and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para crear una invitación necesitas conexión a internet. Conéctate e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créer une invitation nécessite un accès à Internet. Vérifiez votre connexion et réessayez."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para criar um convite é preciso ter conexão com a internet. Conecte-se e tente novamente."
+          }
+        }
+      }
+    },
+    "offline.deactivate" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deactivating your account needs an internet connection. Connect and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para desactivar tu cuenta necesitas conexión a internet. Conéctate e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Désactiver votre compte nécessite un accès à Internet. Vérifiez votre connexion et réessayez."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para desativar sua conta é preciso ter conexão com a internet. Conecte-se e tente novamente."
+          }
+        }
+      }
+    },
+    "offline.delete" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleting your account needs an internet connection. Connect and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para eliminar tu cuenta necesitas conexión a internet. Conéctate e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer votre compte nécessite un accès à Internet. Vérifiez votre connexion et réessayez."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para excluir sua conta é preciso ter conexão com a internet. Conecte-se e tente novamente."
+          }
+        }
+      }
+    },
+    "offline.join" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Joining a group needs an internet connection. Connect and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para unirte a un grupo necesitas conexión a internet. Conéctate e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rejoindre un groupe nécessite un accès à Internet. Vérifiez votre connexion et réessayez."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para entrar em um grupo é preciso ter conexão com a internet. Conecte-se e tente novamente."
+          }
+        }
+      }
+    },
+    "offline.sign_in" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signing in needs an internet connection. Connect and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para iniciar sesión necesitas conexión a internet. Conéctate e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se connecter à Splitty nécessite un accès à Internet. Vérifiez votre connexion et réessayez."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para entrar é preciso ter conexão com a internet. Conecte-se e tente novamente."
           }
         }
       }
@@ -8116,35 +8232,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Escolher foto"
-          }
-        }
-      }
-    },
-    "profile.confirming" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Finishing upload..."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Finalizando la carga..."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Finalisation de l’envoi..."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Finalizando envio..."
           }
         }
       }
@@ -11697,6 +11784,83 @@
         }
       }
     },
+    "sync.close_account_unsent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld change made on this iPhone has not been sent. Closing your account deletes it."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld changes made on this iPhone have not been sent. Closing your account deletes them."
+                }
+              }
+            }
+          }
+        },
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld cambio hecho en este iPhone no se ha enviado. Cerrar tu cuenta lo elimina."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld cambios hechos en este iPhone no se han enviado. Cerrar tu cuenta los elimina."
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld modification faite sur cet iPhone n’a pas été envoyée. Fermer votre compte la supprime."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld modifications faites sur cet iPhone n’ont pas été envoyées. Fermer votre compte les supprime."
+                }
+              }
+            }
+          }
+        },
+        "pt-BR" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld alteração feita neste iPhone não foi enviada. Encerrar sua conta a exclui."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld alterações feitas neste iPhone não foram enviadas. Encerrar sua conta as exclui."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "sync.could_not_refresh" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11780,6 +11944,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Estimativa, inclui alterações ainda não enviadas"
+          }
+        }
+      }
+    },
+    "sync.keep_member" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep in the group"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantener en el grupo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Garder dans le groupe"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manter no grupo"
           }
         }
       }
@@ -11958,6 +12151,35 @@
         }
       }
     },
+    "sync.kind_group" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Group details"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Datos del grupo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Détails du groupe"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dados do grupo"
+          }
+        }
+      }
+    },
     "sync.kind_new_expense" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12045,6 +12267,64 @@
         }
       }
     },
+    "sync.leave_failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You are still in %1$@. %2$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sigues en %1$@. %2$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes toujours dans %1$@. %2$@"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você ainda está em %1$@. %2$@"
+          }
+        }
+      }
+    },
+    "sync.leave_refused" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You are still in %@. Settle your balance there before you leave."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sigues en %@. Salda tus cuentas antes de abandonarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous êtes toujours dans %@. Réglez votre solde avant de le quitter."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você ainda está em %@. Quite seu saldo antes de sair."
+          }
+        }
+      }
+    },
     "sync.needs_attention" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12122,6 +12402,35 @@
         }
       }
     },
+    "sync.new_photo" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New photo"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Foto nueva"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nouvelle photo"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nova foto"
+          }
+        }
+      }
+    },
     "sync.offline" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12176,6 +12485,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pagamento"
+          }
+        }
+      }
+    },
+    "sync.photo_removed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photo removed"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Foto eliminada"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photo supprimée"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Foto removida"
           }
         }
       }
@@ -12325,6 +12663,64 @@
         }
       }
     },
+    "sync.problem_their_balance" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This member has a balance in this group. Settle it, then try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este miembro tiene un saldo pendiente en este grupo. Sáldalo e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce membre a un solde dans ce groupe. Réglez-le, puis réessayez."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este membro tem um saldo neste grupo. Quite-o e tente novamente."
+          }
+        }
+      }
+    },
+    "sync.problem_your_balance" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You have a balance in this group. Settle it, then try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tienes un saldo pendiente en este grupo. Sáldalo e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous avez un solde dans ce groupe. Réglez-le, puis réessayez."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você tem um saldo neste grupo. Quite-o e tente novamente."
+          }
+        }
+      }
+    },
     "sync.record_amount" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12350,6 +12746,64 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Registrar %@"
+          }
+        }
+      }
+    },
+    "sync.removal_failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ is still in the group. %2$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ sigue en el grupo. %2$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ est toujours dans le groupe. %2$@"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ainda está no grupo. %2$@"
+          }
+        }
+      }
+    },
+    "sync.removal_refused" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ is still in the group. Their balance has to be settled first."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ sigue en el grupo. Primero hay que saldar sus cuentas."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ est toujours dans le groupe. Son solde doit d’abord être réglé."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ ainda está no grupo. O saldo precisa ser quitado primeiro."
           }
         }
       }
@@ -12634,6 +13088,35 @@
         }
       }
     },
+    "sync.stay_in_group" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stay in the group"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguir en el grupo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rester dans le groupe"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ficar no grupo"
+          }
+        }
+      }
+    },
     "sync.still_sending" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12794,6 +13277,35 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "sync.waits_for_above" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for the changes above"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esperando los cambios de arriba"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente des modifications ci-dessus"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aguardando as alterações acima"
           }
         }
       }

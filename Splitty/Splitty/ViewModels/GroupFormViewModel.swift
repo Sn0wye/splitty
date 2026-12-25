@@ -17,9 +17,14 @@ class GroupFormViewModel: ObservableObject {
     
     private let existingGroupId: Int?
     private let savedCurrency: Currency
+    /// The values the form opened with, so saving sends only what changed.
+    private let saved: GroupEdit
+    /// Keeps an edit made without a network. Creating a group is always online.
+    private let outbox: Outbox?
     
     init(
         existingGroupId: Int? = nil,
+        outbox: Outbox? = nil,
         name: String = "",
         description: String = "",
         currency: Currency = .preferred()
@@ -29,6 +34,8 @@ class GroupFormViewModel: ObservableObject {
         self.description = description
         self.currency = currency
         self.savedCurrency = currency
+        self.saved = GroupEdit(name: name, description: description, currency: currency)
+        self.outbox = outbox
     }
     
     var isEditing: Bool { existingGroupId != nil }
@@ -55,7 +62,11 @@ class GroupFormViewModel: ObservableObject {
         defer { isSaving = false }
         
         do {
-            if let groupId = existingGroupId {
+            if let groupId = existingGroupId, let outbox {
+                let edit = GroupEdit(name: trimmedName, description: trimmedDescription, currency: currency)
+                try await outbox.edit(groupId, to: edit, from: saved)
+                return groupId
+            } else if let groupId = existingGroupId {
                 let group = try await GroupService.shared.updateGroup(
                     id: groupId,
                     name: trimmedName,

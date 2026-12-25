@@ -167,6 +167,11 @@ struct LoginView: View {
 
     @MainActor
     private func signInWithGoogle() async {
+        // Without a network, Google's own page would open first and only then fail.
+        guard Outbox.shared.isOnline else {
+            errorMessage = L10n.NeedsConnection.signIn
+            return
+        }
         isLoading = true
         errorMessage = ""
         defer { isLoading = false }
@@ -200,7 +205,7 @@ struct LoginView: View {
             case .httpError, .decodingError, .invalidResponse:
                 return L10n.Login.genericError
             case .networkError:
-                return L10n.Login.network
+                return L10n.NeedsConnection.signIn
             default:
                 return L10n.Login.setupError
             }

@@ -5,6 +5,7 @@
 //  Created by Snowye on 06/02/25.
 //
 
+import Combine
 import SwiftUI
 
 struct CurrencyBalance: Equatable {
@@ -22,7 +23,13 @@ struct OverallSummary: Equatable {
 
 @MainActor
 class GroupsViewModel: ObservableObject {
-    @Published var groups: [Group] = []
+    /// The groups as last read. `groups` is what the list shows.
+    @Published private var readGroups: [Group] = []
+    /// The groups with this device's unsent changes to them, without the ones being left.
+    var groups: [Group] {
+        get { outbox?.shown(readGroups) ?? readGroups }
+        set { readGroups = newValue }
+    }
     /// Set only while there is no list to show; stays up during a retry, whose button spins.
     @Published private(set) var failure: LoadFailure?
     @Published var isLoading = false
@@ -33,6 +40,11 @@ class GroupsViewModel: ObservableObject {
     private var shownCopySavedAt: Date?
     private var prefetchTask: Task<Void, Never>?
     private let fetchGroups: () async throws -> [Group]
+
+    private var outbox: Outbox?
+    private var outboxEvents: AnyCancellable?
+    /// Changes to a group the server confirmed while a read was out, whose answer may predate them.
+    private var confirmedSinceRead: [PendingWrite] = []
 
     init(fetchGroups: @escaping () async throws -> [Group] = { try await GroupService.shared.getGroups() }) {
         self.fetchGroups = fetchGroups
@@ -77,8 +89,30 @@ class GroupsViewModel: ObservableObject {
         return OverallSummary(primary: primary, others: others)
     }
 
+    /// `id` as last read, shown or not.
+    func group(_ id: Int) -> Group? { readGroups.first { $0.id == id } }
+
     func removeGroup(id: Int) {
-        groups.removeAll { $0.id == id }
+        readGroups.removeAll { $0.id == id }
+    }
+
+    /// Shows the unsent changes in `outbox` on the list, and keeps each one the server confirms.
+    func follow(_ outbox: Outbox?) {
+        guard let outbox, self.outbox !== outbox else { return }
+        self.outbox = outbox
+        outboxEvents = outbox.events.sink { [weak self] event in
+            guard let self, case .confirmed(let write, _) = event, write.changes.isEmpty else { return }
+            confirmedSinceRead.append(write)
+            readGroups = Self.applying(write, to: readGroups)
+        }
+    }
+
+    private func confirmedSinceReadApplied(to groups: [Group]) -> [Group] {
+        confirmedSinceRead.reduce(groups) { Self.applying($1, to: $0) }
+    }
+
+    private static func applying(_ write: PendingWrite, to groups: [Group]) -> [Group] {
+        write.isLeave ? groups.filter { $0.id != write.groupId } : groups.map(write.applied(to:))
     }
     
     /// Most recently active first (`Group.recentFirst`). `recentlyOpened` is the session
@@ -97,8 +131,9 @@ class GroupsViewModel: ObservableObject {
         }
         isLoading = true
         defer { isLoading = false }
+        confirmedSinceRead = []
         do {
-            let loaded = try await fetchGroups()
+            let loaded = confirmedSinceReadApplied(to: try await fetchGroups())
             groups = Group.recentFirst(loaded, recentlyOpened: recentlyOpened)
             failure = nil
             savedAt = nil

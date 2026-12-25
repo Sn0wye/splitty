@@ -717,7 +717,8 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   pass-through method to the client.
 - `AuthenticationManager.currentUser` is the signed-in `User`: set from the sign-in response,
   and fetched once on a cold launch that restored a stored refresh token. Everything that says
-  "you" reads it. The last profile the server gave is kept in `LocalStore` per user, shown on
+  "you" reads it. A name or photo not sent yet is laid over the server's copy (`serverUser`),
+  so it shows everywhere at once. The last profile the server gave is kept in `LocalStore` per user, shown on
   the next launch until a read replaces it, and removed on sign-out. With none kept, it is
   filled from the stored access token's claims (id, name, email). A read that fails for want
   of a network is tried again when the app returns to the foreground. The profile route is
@@ -726,7 +727,8 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   Up to eight recently opened sessions live above the tab switch; reopening one shows cached
   data while a fresh read runs. A read that returns the rows already shown publishes
   nothing; one that differs updates the changed rows in place under one `.snappy` animation. The store is the only owner of the current group and persists
-  it per signed-in user. Leaving or losing access removes that session; sign-out clears all
+  it per signed-in user. A leave the server confirmed, or losing access, removes that session
+  and its saved copy; a leave still queued only hides the group. Sign-out clears all
   sessions. Money writes and deletes route to any cached session, including one that isn't
   current. With no session, the next open reads fresh. Group cards use a session's live net
   and pending state when available, and the server's list value otherwise. One pending-balance
@@ -744,18 +746,29 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   backoff and again when the path comes back or the app returns to the foreground, and merges a
   write into the last one queued for the same row unless the server may already have that one.
   Expense creates, edits and deletes, "this and following" ones included, and payments, their
-  edits and deletes go through it; creating an expense that repeats stays online-only.
+  edits and deletes go through it. So do group details, leaving, removing a member, and the
+  member's name and photo; those carry no version, and the last write wins. The session
+  (`serverGroup`), the groups list and `AuthenticationManager` keep what the server gave, and
+  show it through `Outbox.shown`, which skips a write that needs the member. A leave goes after
+  everything else queued for its group and waits while any of it needs the member. No write is
+  folded into another across a queued change of currency. A new photo is a file under `photos/`
+  in the store until it is uploaded. Creating a group or an expense that repeats stays
+  online-only, and so do signing in, invites, and deactivating or deleting the account, which
+  say they need a connection (`L10n.NeedsConnection`).
   `RecurringProjection` works out what a "this and following" write does to the later rows and
   the plans. An edit sends only the field groups the member changed (money, description,
   category, date). A `version_conflict` over other groups is resent against the newer row on
   its own; over the same group, or an edit of a deleted row, the write keeps a problem and
-  waits in **Unsent changes** for the member. A refusal on a write's first send is shown where
+  waits in **Unsent changes** for the member. That sheet opens from the group and, for every
+  group and the profile, from the groups list. A leave or removal refused for an outstanding
+  balance brings the group or the member back with a notice there. A refusal on a write's first send is shown where
   it was made, as before. While writes are queued the header net and the debts are an
   **estimate**: the server's simplified debts give every member's net, each queued write adds
   its change, and `LedgerMath` simplifies them again with the server's greedy order. A cold
   launch with no network reads who is signed in from the stored access token's claims, so the
   app opens on that user's copy. A sign-out the member chooses deletes the copy and warns when
-  unsent writes would go with it; a sign-out forced by a rejected refresh keeps it.
+  unsent writes would go with it; a sign-out forced by a rejected refresh keeps it. A debug
+  build launched with `-SplittyOffline` fails every request as if there were no network.
 
 **Money is integer cents everywhere on the client**, converted to `Double` once at the
 request boundary (`Money`). The API validates that splits sum *exactly* to the total against

@@ -1,25 +1,38 @@
 import SwiftUI
 
-/// The writes this device holds for a group, with what can be done about each one the server
-/// refused. Nothing here is ever dropped without the member choosing to (ADR 0008).
+/// The writes this device holds, with what can be done about each one the server refused.
+/// Nothing here is ever dropped without the member choosing to (ADR 0008).
 struct PendingChangesSheet: View {
-    @ObservedObject var session: GroupSession
+    @ObservedObject var outbox: Outbox
+    /// Nil shows everything unsent: every group, one that is hidden while a leave waits
+    /// included, and the member's profile.
+    var groupId: Int?
+    /// A group as this device last read it. Nil for one it kept nothing of.
+    let group: (Int) -> Group?
+    /// Tells the group on screen about a write made from here.
+    let report: (GroupMoneyWrite, _ groupId: Int) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(session.unsentWrites) { write in
-                    PendingChangeRow(
-                        write: write,
-                        currency: session.currency,
-                        isSending: session.outbox?.isSending(write) == true,
-                        actions: actions(for: write)
-                    )
+                if let groupId {
+                    rows(outbox.writes(for: groupId), in: group(groupId))
+                } else {
+                    ForEach(groupIds, id: \.self) { id in
+                        let group = group(id).map(outbox.shown)
+                        Section(group?.name ?? L10n.Errors.groupUnavailable) {
+                            rows(outbox.writes(for: id), in: group)
+                        }
+                    }
+                    let profile = outbox.writes.filter { $0.profileEdit != nil }
+                    if !profile.isEmpty {
+                        Section(L10n.Profile.title) { rows(profile, in: nil) }
+                    }
                 }
             }
             .overlay(alignment: .top) {
-                if session.unsentWrites.isEmpty {
+                if groupId.map({ outbox.writes(for: $0) }) ?? outbox.writes == [] {
                     EmptyStateView(symbol: "checkmark", title: L10n.Sync.allSent, detail: L10n.Sync.allSentDetail) {}
                 }
             }
@@ -34,8 +47,40 @@ struct PendingChangesSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func actions(for write: PendingWrite) -> [PendingChangeAction] {
-        guard let outbox = session.outbox, let problem = write.problem else { return [] }
+    /// In the order their first write was made.
+    private var groupIds: [Int] {
+        outbox.writes.compactMap(\.groupId).reduce(into: []) { ids, id in
+            if !ids.contains(id) { ids.append(id) }
+        }
+    }
+
+    /// Problems first: whatever waits on one is below it.
+    private func rows(_ writes: [PendingWrite], in group: Group?) -> some View {
+        ForEach(writes.filter { $0.problem != nil } + writes.filter { $0.problem == nil }) { write in
+            PendingChangeRow(
+                write: write,
+                currency: group?.currency ?? write.currency ?? .usd,
+                isSending: outbox.isSending(write),
+                isHeld: outbox.isHeldByAProblem(write),
+                actions: actions(for: write, in: group)
+            )
+        }
+    }
+
+    /// A leave or a removal can be taken back while it waits: the group or the member is
+    /// hidden, so there is no other place to do it.
+    private func membershipActions(for write: PendingWrite) -> [PendingChangeAction] {
+        guard !outbox.isSending(write) else { return [] }
+        let undo = PendingChangeAction(
+            title: write.isLeave ? L10n.Sync.stayInGroup : L10n.Sync.keepMember
+        ) { outbox.discard(write.id) }
+        guard write.problem != nil else { return [undo] }
+        return [PendingChangeAction(title: L10n.Common.tryAgain) { outbox.tryAgain(write.id) }, undo]
+    }
+
+    private func actions(for write: PendingWrite, in group: Group?) -> [PendingChangeAction] {
+        if write.isMembership { return membershipActions(for: write) }
+        guard let problem = write.problem else { return [] }
         let discard = PendingChangeAction(title: L10n.Sync.discard, role: .destructive) {
             outbox.discard(write.id)
         }
@@ -52,13 +97,14 @@ struct PendingChangesSheet: View {
             ]
         case .deletedElsewhere:
             return [
-                PendingChangeAction(title: L10n.Sync.saveAsNew) { saveAsNew(write, outbox: outbox) },
+                PendingChangeAction(title: L10n.Sync.saveAsNew) { saveAsNew(write, in: group) },
                 discard
             ]
         case .overCap(let capCents):
+            let currency = group?.currency ?? write.currency ?? .usd
             guard capCents > 0, let capped = Self.capped(write.action, at: capCents) else { return [discard] }
             return [
-                PendingChangeAction(title: L10n.Sync.recordAmount(Money.formatted(cents: capCents, currency: session.currency))) {
+                PendingChangeAction(title: L10n.Sync.recordAmount(Money.formatted(cents: capCents, currency: currency))) {
                     outbox.resolve(write.id) { $0.action = capped }
                 },
                 discard
@@ -66,11 +112,11 @@ struct PendingChangesSheet: View {
         case .currencyChanged:
             return [
                 PendingChangeAction(title: L10n.Sync.saveAnyway) {
-                    outbox.resolve(write.id) { write in write.action = Self.withoutCurrency(write.action) }
+                    outbox.resolve(write.id) { $0.currency = nil }
                 },
                 discard
             ]
-        case .refused:
+        case .refused, .outstandingBalance:
             return [discard]
         }
     }
@@ -89,7 +135,7 @@ struct PendingChangesSheet: View {
             // expense onto the later ones, and those should get this member's version.
             let mine = EditMerge.overwriting(request.sendingAll(of: row), theirs: theirs)
             return .editFollowing(mine, base: theirs, row: row, later: later)
-        case .createExpense, .deleteExpense, .settle, .deleteSettlement, .deleteFollowing:
+        default:
             return nil
         }
     }
@@ -113,8 +159,10 @@ struct PendingChangesSheet: View {
     /// The edit, recorded as a new row: the one it edited is gone for good, and a delete is
     /// never undone, so this has its own id. An edit of a repeating expense becomes one plain
     /// expense, since a repeat may only start today or later.
-    private func saveAsNew(_ write: PendingWrite, outbox: Outbox) {
-        let edited = write.row
+    private func saveAsNew(_ write: PendingWrite, in group: Group?) {
+        guard let edited = write.row, let groupId = write.groupId else { return }
+        let currency = group?.currency ?? write.currency ?? .usd
+        let members = group?.members ?? []
         let clientId = UUID()
         outbox.discard(write.id)
 
@@ -122,17 +170,17 @@ struct PendingChangesSheet: View {
             guard let payee = edited.peer, let date = edited.effectiveDate else { return }
             let cents = Money.cents(from: edited.amount)
             let draft = SettleDraft(payeeId: payee.id, amountCents: cents, date: date,
-                                    currency: session.currency, payerId: edited.paidBy)
+                                    currency: currency, payerId: edited.paidBy)
             let row = PendingRows.payment(draft, payerId: edited.paidBy, id: outbox.makeLocalId(),
-                                          groupId: write.groupId, clientId: clientId, members: session.members)
-            outbox.enqueue(PendingWrite(id: clientId, groupId: write.groupId, action: .settle(draft, row: row)))
-            session.report(.paymentRecorded(payerId: edited.paidBy, payeeId: payee.id, amountCents: cents, date: date,
-                                            currentUserId: outbox.userId ?? edited.paidBy, clientId: clientId, queued: true))
+                                          groupId: groupId, clientId: clientId, members: members)
+            outbox.enqueue(PendingWrite(id: clientId, groupId: groupId, action: .settle(draft, row: row)))
+            report(.paymentRecorded(payerId: edited.paidBy, payeeId: payee.id, amountCents: cents, date: date,
+                                    currentUserId: outbox.userId ?? edited.paidBy, clientId: clientId, queued: true), groupId)
             return
         }
 
         let create = NewExpenseRequest(
-            groupId: write.groupId,
+            groupId: groupId,
             description: edited.description,
             amountCents: Money.cents(from: edited.amount),
             paidBy: edited.paidBy,
@@ -141,33 +189,18 @@ struct PendingChangesSheet: View {
             splitMode: edited.splitMode ?? .custom,
             splits: ExpenseSplitRequest.all(of: edited),
             clientId: clientId,
-            currency: session.currency
+            currency: currency
         )
-        let row = PendingRows.expense(from: create, id: outbox.makeLocalId(), clientId: clientId, members: session.members)
-        outbox.enqueue(PendingWrite(id: clientId, groupId: write.groupId, action: .createExpense(create, row: row)))
-        session.report(.expenseCreated(row))
+        let row = PendingRows.expense(from: create, id: outbox.makeLocalId(), clientId: clientId, members: members)
+        outbox.enqueue(PendingWrite(id: clientId, groupId: groupId, action: .createExpense(create, row: row)))
+        report(.expenseCreated(row), groupId)
     }
+}
 
-    private static func withoutCurrency(_ action: PendingWrite.Action) -> PendingWrite.Action {
-        switch action {
-        case .createExpense(var request, let row):
-            request.currency = nil
-            return .createExpense(request, row: row)
-        case .editExpense(var request, let base, let row):
-            request.currency = nil
-            return .editExpense(request, base: base, row: row)
-        case .settle(var draft, let row):
-            draft.currency = nil
-            return .settle(draft, row: row)
-        case .editSettlement(var request, let base, let row):
-            request.currency = nil
-            return .editSettlement(request, base: base, row: row)
-        case .editFollowing(var request, let base, let row, let later):
-            request.currency = nil
-            return .editFollowing(request, base: base, row: row, later: later)
-        case .deleteExpense, .deleteSettlement, .deleteFollowing:
-            return action
-        }
+extension PendingChangesSheet {
+    /// The unsent changes of the group on screen.
+    init(session: GroupSession, outbox: Outbox) {
+        self.init(outbox: outbox, groupId: session.groupId, group: { _ in session.group }) { write, _ in session.report(write) }
     }
 }
 
@@ -182,6 +215,8 @@ private struct PendingChangeRow: View {
     let write: PendingWrite
     let currency: Currency
     let isSending: Bool
+    /// Whether it waits for another change that needs the member.
+    let isHeld: Bool
     let actions: [PendingChangeAction]
 
     var body: some View {
@@ -196,9 +231,11 @@ private struct PendingChangeRow: View {
                         .foregroundStyle(Color("foreground"))
                 }
                 Spacer()
-                Text(Money.formatted(cents: Money.cents(from: write.row.amount), currency: currency))
-                    .monospacedDigit()
-                    .foregroundStyle(Color("foreground"))
+                if let row = write.row {
+                    Text(Money.formatted(cents: Money.cents(from: row.amount), currency: currency))
+                        .monospacedDigit()
+                        .foregroundStyle(Color("foreground"))
+                }
             }
 
             if let status {
@@ -218,17 +255,23 @@ private struct PendingChangeRow: View {
             }
 
             if !actions.isEmpty {
-                HStack(spacing: 10) {
-                    ForEach(actions) { action in
-                        Button(role: action.role, action: action.perform) {
-                            Text(action.title)
-                        }
-                        .buttonStyle(.bordered)
-                    }
+                // One under the other when a language's words are too long for one line.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { actionButtons }
+                    VStack(alignment: .leading, spacing: 8) { actionButtons }
                 }
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private var actionButtons: some View {
+        ForEach(actions) { action in
+            Button(role: action.role, action: action.perform) {
+                Text(action.title)
+            }
+            .buttonStyle(.bordered)
+        }
     }
 
     /// A payment has no text of its own to tell two versions apart by, so its day stands in.
@@ -238,13 +281,34 @@ private struct PendingChangeRow: View {
     }
 
     private var title: String {
-        write.row.type == .payment ? L10n.Sync.payment : write.row.description
+        switch write.action {
+        case .editGroup(let edit, _):
+            return [edit.name, edit.description, edit.currency?.localizedName]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        case .leaveGroup(let name):
+            return name
+        case .removeMember(let member):
+            return MemberDisplay(member).name
+        case .editProfile(let edit):
+            let photo: String? = switch edit.photo {
+            case .set: L10n.Sync.newPhoto
+            case .remove: L10n.Sync.photoRemoved
+            case nil: nil
+            }
+            return [edit.name, photo].compactMap { $0 }.joined(separator: " · ")
+        default:
+            guard let row = write.row else { return "" }
+            return row.type == .payment ? L10n.Sync.payment : row.description
+        }
     }
 
     private var kind: String {
         switch write.action {
         case .createExpense: L10n.Sync.kindNewExpense
-        case .editExpense, .editSettlement: L10n.Sync.kindEdit
+        case .editGroup: L10n.Sync.kindGroup
+        case .leaveGroup: L10n.GroupSettings.leaveGroup
+        case .removeMember: L10n.GroupSettings.removeMember
+        case .editExpense, .editSettlement, .editProfile: L10n.Sync.kindEdit
         case .editFollowing: L10n.Sync.kindEditFollowing
         case .deleteExpense, .deleteSettlement: L10n.Sync.kindDelete
         case .deleteFollowing: L10n.Sync.kindDeleteFollowing
@@ -255,7 +319,7 @@ private struct PendingChangeRow: View {
     private var status: String? {
         if isSending { return L10n.Sync.sending }
         switch write.problem {
-        case nil: return L10n.Sync.rowWaiting
+        case nil: return isHeld ? L10n.Sync.waitsForAbove : L10n.Sync.rowWaiting
         case .conflict: return L10n.Sync.problemConflict
         case .deletedElsewhere: return L10n.Sync.problemDeleted
         case .overCap(let cap):
@@ -264,6 +328,37 @@ private struct PendingChangeRow: View {
                 : L10n.Sync.problemNothingOwed
         case .currencyChanged: return L10n.Sync.problemCurrency
         case .refused(let message): return message
+        case .outstandingBalance:
+            return write.isLeave ? L10n.Sync.problemYourBalance : L10n.Sync.problemTheirBalance
+        }
+    }
+}
+
+/// Says that a leave or a removal the server refused did not happen, and why. Opens the
+/// unsent changes, where it can be tried again or taken back.
+struct RefusedMembershipNotice: View {
+    let write: PendingWrite
+    let onOpen: () -> Void
+
+    var body: some View {
+        if let message = write.membershipRefusal {
+            Button(action: onOpen) {
+                ErrorNotice(message: message, opens: true)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+extension PendingWrite {
+    /// What to say when this is a leave or a removal the server refused.
+    var membershipRefusal: String? {
+        switch (action, problem) {
+        case (.leaveGroup(let name), .outstandingBalance): L10n.Sync.leaveRefused(name)
+        case (.leaveGroup(let name), .refused(let reason)): L10n.Sync.leaveFailed(name, reason)
+        case (.removeMember(let member), .outstandingBalance): L10n.Sync.removalRefused(MemberDisplay(member).name)
+        case (.removeMember(let member), .refused(let reason)): L10n.Sync.removalFailed(MemberDisplay(member).name, reason)
+        default: nil
         }
     }
 }

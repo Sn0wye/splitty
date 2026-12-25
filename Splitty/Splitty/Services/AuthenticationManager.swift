@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -21,7 +22,8 @@ class AuthenticationManager: ObservableObject {
     /// Who is signed in. Everything that says "you" — the default payer, the checkbox
     /// defaults, whether a row reads *lent* or *borrowed* — reads this. The last profile the
     /// server gave is kept on this device until sign-out, so the name and photo are there
-    /// without a network; every launch still asks for the current one.
+    /// without a network; every launch still asks for the current one. A new name or photo
+    /// still waiting to be sent is already in here.
     @Published var currentUser: User? {
         didSet { hasProfile = currentUser != nil }
     }
@@ -31,6 +33,8 @@ class AuthenticationManager: ObservableObject {
     /// replace one a group has.
     var profile: User? { hasProfile ? currentUser : nil }
     private var hasProfile = false
+    /// `currentUser` without what this device has not sent yet.
+    private var serverUser: User?
     /// Whether the server has described the user since this launch.
     private var isCurrent = false
 
@@ -38,17 +42,40 @@ class AuthenticationManager: ObservableObject {
 
     private let source: any AuthenticationSource
     private let store: LocalStore?
+    private let outbox: Outbox?
+    private var outboxSubscriptions: Set<AnyCancellable> = []
     private static let profileKey = "profile"
 
     private convenience init() {
-        self.init(source: AuthService.shared, store: .shared)
+        self.init(source: AuthService.shared, store: .shared, outbox: .shared)
     }
 
-    init(source: any AuthenticationSource, store: LocalStore? = nil) {
+    init(source: any AuthenticationSource, store: LocalStore? = nil, outbox: Outbox? = nil) {
         self.source = source
         self.store = store
+        self.outbox = outbox
         checkAuthenticationStatus()
         setupUnauthorizedObserver()
+        // `$writes` sends before the queue has changed, so this reads it a turn later.
+        outbox?.$writes
+            .map { $0.filter { $0.profileEdit != nil } }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.showUnsentProfile() }
+            .store(in: &outboxSubscriptions)
+        outbox?.savedProfiles
+            .sink { [weak self] in self?.updateCurrentUser($0) }
+            .store(in: &outboxSubscriptions)
+    }
+
+    /// Puts the unsent name and photo on the profile the server last gave.
+    private func showUnsentProfile() {
+        guard let outbox, let serverUser, outbox.userId == serverUser.id, currentUser?.id == serverUser.id else { return }
+        let shown = outbox.shown(serverUser)
+        guard shown != currentUser else { return }
+        let hadProfile = hasProfile
+        currentUser = shown
+        hasProfile = hadProfile
     }
 
     private func setupUnauthorizedObserver() {
@@ -77,14 +104,16 @@ class AuthenticationManager: ObservableObject {
     private func useStoredUser() {
         guard isAuthenticated, currentUser == nil, let stored = source.storedUser() else { return }
         let saved = store?.value(User.self, user: stored.id, key: Self.profileKey)
-        currentUser = saved ?? stored
+        serverUser = saved ?? stored
+        currentUser = serverUser.map { outbox?.shown($0) ?? $0 }
         hasProfile = saved != nil
         isCurrent = false
     }
 
     /// Takes the user as the server just described them, and keeps the profile.
     private func use(_ user: User) {
-        currentUser = user
+        serverUser = user
+        currentUser = outbox?.shown(user) ?? user
         isCurrent = true
         store?.set(user, user: user.id, key: Self.profileKey)
     }
@@ -162,6 +191,7 @@ class AuthenticationManager: ObservableObject {
     func logout() {
         source.logout()
         if let currentUser { store?.removeValue(user: currentUser.id, key: Self.profileKey) }
+        serverUser = nil
         currentUser = nil
         isCurrent = false
         isAuthenticated = false
