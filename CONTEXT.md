@@ -168,7 +168,9 @@ These are the rules the domain actually depends on:
    the replay is `internal` to `Splitty.Service` and reached only through `GroupLedger`,
    which runs it only for a message the background worker hands it. The one exception is
    the test project, which `InternalsVisibleTo` lets wrap the replay step to hold or fail
-   it; no production code can. Request a recomputation, never perform one.
+   it; no production code can. Request a recomputation, never perform one. Each API host has
+   its own worker, so a replay also holds a database lock on its group from before it reads
+   the rows until it commits. Two hosts, as during a deploy, replay one group in turn.
 5. **Settlements are capped at the smaller of the payer's net debt and the payee's net credit
    in that group**, whoever records them. Both positions are read from the money rows, with
    the replay's own aggregate query and `LedgerCore`, not from the stored balances or the
@@ -284,7 +286,7 @@ query, then `LedgerCore` — pure, keyed by any member identity — turns those 
 balances, nets, simplified debts and settlement caps. The replay inserts new pairs, updates
 changed ones and zeroes pairs that disappeared, replaces the simplified debts and clears
 the pending flag, **all in one transaction**. It's idempotent by construction; a replay
-that throws leaves the group pending with nothing written.
+that throws leaves the group pending with nothing written, and is retried.
 
 It runs asynchronously. Money writes request a recomputation instead of performing one, and
 the request belongs to the write itself: `ExpenseService` (create, update, delete) and
@@ -322,6 +324,11 @@ A burst of writes therefore costs the replay already running plus one, and the f
 only when a replay that saw the latest generation finishes: its clear matches only its own
 generation. Requesting and the replay's clear are the only writes that touch the flag or
 the generation; a group rename sets its name and description in place.
+
+**Failed replays are retried.** The ledger queues the same message again after 1 second, then
+2, 4, and so on up to 5 minutes, until it succeeds or a newer write supersedes it. The delay is
+spent outside the queue, so other groups are served meanwhile. Retries live in memory: a group
+still pending when the API stops is picked up by the next start.
 
 ## Group stats
 
