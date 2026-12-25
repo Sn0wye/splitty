@@ -53,7 +53,7 @@ final class GroupSession: ObservableObject {
     @Published private(set) var actionErrorMessage: String?
 
     /// The group with the changes to it this device has not sent yet.
-    var group: GroupDetail? { serverGroup.map { outbox?.shown($0) ?? $0 } }
+    var group: GroupDetail? { (outbox?.unsentGroup(groupId) ?? serverGroup).map { outbox?.shown($0) ?? $0 } }
 
     /// True while the balance worker still owes this group a recomputation, so the header
     /// number is known to predate the last write.
@@ -143,7 +143,10 @@ final class GroupSession: ObservableObject {
         }
     }
 
-    let groupId: Int
+    /// Negative while the group exists only on this device; `adopt` gives it the server's.
+    private(set) var groupId: Int
+    /// Nothing on the server to read: the outbox holds all there is.
+    private var isOnlyHere: Bool { groupId < 0 }
     private var initialLoad: Task<Void, Never>?
     private var finishedInitialLoad = false
     @Published private(set) var summaryFailure: LoadFailure?
@@ -166,6 +169,11 @@ final class GroupSession: ObservableObject {
             publishPerformanceScenario()
             return
         }
+        if isOnlyHere {
+            serverGroup = outbox?.unsentGroup(groupId)
+            latestSummary = .settled
+            hasLoadedExpenses = true
+        }
         if let snapshot = cache?.snapshot(groupId: groupId) { restore(snapshot) }
         // A group whose rows were never read still has its entry in the saved groups list.
         if serverGroup == nil { serverGroup = cache?.groups?.groups.first { $0.id == groupId } }
@@ -175,10 +183,21 @@ final class GroupSession: ObservableObject {
                 .sink { [weak self] _ in self?.objectWillChange.send() }
                 .store(in: &outboxSubscriptions)
             outbox.events
-                .filter { [groupId] in $0.write.groupId == groupId }
-                .sink { [weak self] in self?.handle($0) }
+                .sink { [weak self] event in
+                    guard let self, event.write.groupId == self.groupId else { return }
+                    handle(event)
+                }
                 .store(in: &outboxSubscriptions)
         }
+    }
+
+    /// The server created this group as `created`. The rows waiting for it already carry its id,
+    /// and the screens open on this session stay as they are.
+    func adopt(_ created: Group) {
+        groupId = created.id
+        serverGroup = created
+        publishRows()
+        beginRefresh()
     }
 
     /// A failed read cannot replace balances already on screen, the same rule the timeline
@@ -281,6 +300,7 @@ final class GroupSession: ObservableObject {
     }
 
     func refreshBalances() async {
+        guard !isOnlyHere else { return }
         do {
             try await dataSource.requestBalanceRefresh(groupId)
             await refresh()
@@ -343,6 +363,8 @@ final class GroupSession: ObservableObject {
     /// Pull to refresh returns after the three snapshot reads publish. The balance
     /// watcher keeps working after the refresh spinner stops.
     func refresh() async {
+        // The only news a group made here can have is that it was sent.
+        if isOnlyHere { outbox?.resume() }
         refreshTask?.cancel()
         let generation = await load()
         if let generation { startBackgroundWork(generation: generation) }
@@ -446,6 +468,7 @@ final class GroupSession: ObservableObject {
 
     private func load() async -> Int? {
         guard !Task.isCancelled else { return nil }
+        guard !isOnlyHere else { return nil }
         loadGeneration += 1
         let generation = loadGeneration
 
@@ -588,6 +611,8 @@ final class GroupSession: ObservableObject {
     private func markQueued(touching row: Expense) -> Bool {
         guard let queued = write(for: row) else { return false }
         queuedWriteIds.insert(queued.id)
+        // An edit can wait behind the create of its own row, which is the write found above.
+        if let newest = outbox?.write(touching: row.id) { queuedWriteIds.insert(newest.id) }
         return true
     }
 
@@ -620,6 +645,8 @@ final class GroupSession: ObservableObject {
             needsPostWriteSettlement = true
             balancesPending = true
             keep(write, stored: stored)
+        case .groupCreated:
+            break
         case .dropped:
             switch write.problem {
             // A delete wins: the row is not coming back, whatever is done with the edit.
@@ -649,7 +676,7 @@ final class GroupSession: ObservableObject {
         case .deleteExpense, .deleteSettlement, .deleteFollowing:
             let left = Set(RecurringProjection.applying(write, to: serverRows).map(\.id))
             hideDeleted(Set(serverRows.map(\.id)).subtracting(left).union(write.changes.map(\.id)))
-        case .editGroup, .leaveGroup, .removeMember, .editProfile:
+        case .createGroup, .editGroup, .leaveGroup, .removeMember, .editProfile:
             break
         }
     }
@@ -742,7 +769,7 @@ final class GroupSession: ObservableObject {
     }
 
     private func summary(force: Bool) async throws -> GroupBalanceSummary {
-        if !force, let latestSummary { return latestSummary }
+        if !force || isOnlyHere, let latestSummary { return latestSummary }
         let summary: GroupBalanceSummary
         do {
             summary = try await dataSource.summary(groupId)
@@ -904,6 +931,8 @@ final class GroupSession: ObservableObject {
     /// takes the later expenses the same recurring expense added off the list at once,
     /// since the server deletes them with this one.
     func delete(_ expense: Expense, scope: ExpenseScope? = nil) -> Task<GroupDeleteOutcome, Never> {
+        // Asked about a row that has since got its real id.
+        let expense = row(for: expense) ?? expense
         let scope = expense.isRecurring ? scope : nil
         if expense.id < 0 {
             // A row that exists only on this device goes with the write behind it.

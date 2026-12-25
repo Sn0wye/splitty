@@ -46,7 +46,7 @@ struct RootView: View {
                    let user = authManager.currentUser,
                    resolvedOnboardingUserId == user.id,
                    onboardingState == .needed {
-                    OnboardingView {
+                    OnboardingView(outbox: appState.groupSessions.outbox) {
                         finishOnboarding(for: user.id, opening: $0)
                     }
                 } else if authManager.isAuthenticated,
@@ -119,7 +119,8 @@ struct RootView: View {
         }
 
         // Someone with groups on this device is past setup, whatever the network says.
-        if GroupCache(store: .shared, userId: userId).groups?.groups.isEmpty == false {
+        if GroupCache(store: .shared, userId: userId).groups?.groups.isEmpty == false
+            || LocalStore.shared.pendingWrites(user: userId).contains(where: { $0.newGroup != nil }) {
             UserDefaults.standard.set(true, forKey: onboardingKey(for: userId))
             resolvedOnboardingUserId = userId
             onboardingState = .complete

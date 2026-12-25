@@ -3,6 +3,23 @@ import Foundation
 /// The changes to a group that go through the outbox. Each throws what the server refused on
 /// the first send, so the screen that asked can say why.
 extension Outbox {
+    /// Creates a group on this device and returns the id it goes by: the server's if it
+    /// answered in time, a local one until it does.
+    func createGroup(_ details: GroupEdit, by user: User) async throws -> Int {
+        let id = makeLocalId()
+        let clientId = UUID()
+        // A photo not uploaded yet is a file whose path changes with an app update.
+        let avatar = user.avatarURL.flatMap { $0.isFileURL ? nil : $0.absoluteString } ?? ""
+        let member = GroupMember(id: id, userId: user.id, name: user.name, email: user.email, avatarUrl: avatar)
+        let group = Group(
+            id: id, name: details.name ?? "", description: details.description, currency: details.currency ?? .usd,
+            netBalanceCents: 0, createdAt: ExpenseService.timestamp(from: Date()), members: [member], clientId: clientId
+        )
+        let write = PendingWrite(id: clientId, groupId: id, action: .createGroup(group))
+        if case .refused(let error) = await submit(write) { throw error }
+        return currentId(id)
+    }
+
     /// `base` is the group as the member saw it. Only what differs is sent, so an edit never
     /// undoes another member's change to the rest (last write wins, field by field).
     func edit(_ groupId: Int, to edit: GroupEdit, from base: GroupEdit) async throws {
@@ -11,7 +28,9 @@ extension Outbox {
         try await send(.editGroup(changes, base: base), groupId: groupId)
     }
 
+    /// A group the server never had goes at once, with everything in it.
     func leave(_ group: Group) async throws {
+        if isOnlyHere(group.id) { return dropGroup(group.id) }
         try await send(.leaveGroup(name: group.name), groupId: group.id)
     }
 
@@ -26,9 +45,7 @@ extension Outbox {
 }
 
 /// The money writes that go through the outbox, so they work without a network and are
-/// safe to send twice (ADR 0008). What cannot be queued safely still goes straight to the
-/// server: an expense that repeats, since its start may not be before today when it finally
-/// lands.
+/// safe to send twice (ADR 0008).
 extension ExpenseFormDataSource {
     /// `row` finds the row an edit starts from as the timeline shows it, queued edits
     /// included, so the edit sends only what the member changed. `later` finds the expenses
@@ -42,9 +59,6 @@ extension ExpenseFormDataSource {
     ) -> ExpenseFormDataSource {
         ExpenseFormDataSource(
             create: { request in
-                guard request.repeats == nil else {
-                    return try await ExpenseService.shared.createExpense(request)
-                }
                 let clientId = UUID()
                 var request = request
                 request.clientId = clientId
@@ -53,6 +67,7 @@ extension ExpenseFormDataSource {
                     from: request,
                     id: await outbox.makeLocalId(),
                     clientId: clientId,
+                    recurringId: request.repeats == nil ? nil : await outbox.makeLocalId(),
                     members: members
                 )
                 let write = PendingWrite(id: clientId, groupId: request.groupId, action: .createExpense(request, row: local))
@@ -63,13 +78,17 @@ extension ExpenseFormDataSource {
                 }
             },
             update: { request in
+                // The row may have got its real id since the sheet opened on it.
+                let request = request.addressed(to: await outbox.currentId(request.expenseId))
                 guard let base = await row(request.expenseId) else {
                     return try await ExpenseService.shared.updateExpense(request)
                 }
                 if base.id < 0, let create = await outbox.write(touching: base.id), await outbox.isSending(create) {
                     throw OfflineWriteError.stillSending
                 }
-                var patch = base.id < 0 ? request : request.changes(against: base)
+                // A row not sent yet takes every field, unless the edit has to follow its create:
+                // this one alone of a repeating expense.
+                var patch = base.id < 0 && !base.isRecurring ? request : request.changes(against: base)
                 patch.baseVersion = base.version
                 patch.currency = currency
                 let edited: Expense
@@ -136,7 +155,7 @@ extension SettleUpDataSource {
             }
         }
         source.update = { groupId, expenseId, amountCents, date in
-            guard let base = await row(expenseId) else {
+            guard let base = await row(await outbox.currentId(expenseId)) else {
                 throw OfflineWriteError.stillSending
             }
             if base.id < 0 {
@@ -146,7 +165,7 @@ extension SettleUpDataSource {
                     throw OfflineWriteError.stillSending
                 }
             }
-            var request = SettlementUpdateRequest(groupId: groupId, expenseId: expenseId,
+            var request = SettlementUpdateRequest(groupId: groupId, expenseId: base.id,
                                                   baseVersion: base.version, currency: currency)
             if amountCents != Money.cents(from: base.amount) { request.amountCents = amountCents }
             if FieldGroup.wholeSeconds(date) != FieldGroup.wholeSeconds(base.effectiveDate) { request.date = date }

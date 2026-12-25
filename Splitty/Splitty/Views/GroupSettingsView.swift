@@ -34,7 +34,7 @@ struct GroupSettingsView: View {
                 }
 
                 NavigationLink {
-                    InviteView(groupId: group.id, groupName: group.name)
+                    InviteView(groupId: group.id, groupName: group.name, outbox: outbox)
                 } label: {
                     Label(L10n.GroupSettings.invitePeople, systemImage: "person.badge.plus")
                         .frame(minHeight: 44)
@@ -260,7 +260,8 @@ private struct MemberDetailSheet: View {
 
 private extension GroupSettingsView {
     private var leaveCopy: LeaveCopy {
-        LeaveCopy(memberCount: group.members.count, groupName: group.name)
+        LeaveCopy(memberCount: group.members.count, groupName: group.name,
+                  isOnlyHere: outbox?.isOnlyHere(group.id) ?? false)
     }
 
     private func leaveGroup() async {

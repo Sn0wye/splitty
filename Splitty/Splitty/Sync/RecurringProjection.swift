@@ -110,6 +110,56 @@ enum RecurringProjection {
         return row
     }
 
+    // MARK: - A recurring expense not sent yet
+
+    /// `row` as the first expense of a recurring expense this device made, under the local id
+    /// `id`. Repeats that come due before it is sent are the server's to add, so it stays the
+    /// only one until then.
+    static func starting(_ row: Expense, repeating repeats: RepeatStart, as id: Int) -> Expense {
+        var row = row
+        row.recurringExpenseId = id
+        row.repeatFrequency = repeats.frequency
+        row.endsOn = repeats.endsOn
+        row.installment = nil
+        if let start = row.effectiveDate,
+           let later = remainingCount(of: row, now: start, calendar: calendar(repeats.timeZone)) {
+            row.installment = ExpenseInstallment(number: 1, total: 1 + later)
+        }
+        return row
+    }
+
+    /// How a create repeats once a "this and following" edit is folded into it. Nil when the
+    /// edit stops it.
+    static func repeats(_ repeats: RepeatStart?, after reach: EditReach?) -> RepeatStart? {
+        guard var repeats, case .following(let frequency, let timeZone, let end) = reach else { return repeats }
+        guard frequency != .never else { return nil }
+        repeats.frequency = frequency ?? repeats.frequency
+        repeats.timeZone = timeZone
+        switch end {
+        case .on(let day): repeats.endsOn = day
+        case .never: repeats.endsOn = nil
+        case nil: break
+        }
+        return repeats
+    }
+
+    /// `request`, too old for the server to accept, starting `now` instead. One with an end
+    /// keeps how many expenses it adds, which is what the member was shown.
+    static func restarted(_ request: NewExpenseRequest, now: Date = Date()) -> NewExpenseRequest {
+        guard var repeats = request.repeats else { return request }
+        var restarted = request
+        let calendar = calendar(repeats.timeZone)
+        if let endsOn = repeats.endsOn, let start = request.date {
+            let count = dueDays(from: start, frequency: repeats.frequency, after: start, calendar: calendar)
+                .prefix { $0 <= endsOn }.count
+            repeats.endsOn = RecurringDueDays.dueDay(start: now, frequency: repeats.frequency, n: count, calendar: calendar)
+                .map { RecurringDueDays.dayString($0, calendar: calendar) }
+        }
+        restarted.date = now
+        restarted.repeats = repeats
+        return restarted
+    }
+
     // MARK: - Showing a write
 
     /// `rows` as `write` leaves them.
@@ -168,6 +218,12 @@ enum RecurringProjection {
     /// The days after today `edited`'s recurring expense comes due, in order.
     private static func dueDays(of edited: Expense, after now: Date, calendar: Calendar) -> AnySequence<String> {
         guard let start = edited.effectiveDate, let frequency = edited.repeatFrequency else { return AnySequence([]) }
+        return dueDays(from: start, frequency: frequency, after: now, calendar: calendar)
+    }
+
+    private static func dueDays(
+        from start: Date, frequency: ExpenseRepeat, after now: Date, calendar: Calendar
+    ) -> AnySequence<String> {
         let today = RecurringDueDays.dayString(now, calendar: calendar)
         return AnySequence(
             (1...).lazy
@@ -199,7 +255,11 @@ enum RecurringProjection {
                     progress: .init(added: rows.count, total: newest.installment?.total)
                 )
             }
-            .sorted { ($0.nextDueOn, $0.id) < ($1.nextDueOn, $1.id) }
+            .sorted(by: isDueFirst)
+    }
+
+    private static func isDueFirst(_ lhs: RecurringPlan, _ rhs: RecurringPlan) -> Bool {
+        (lhs.nextDueOn, lhs.id) < (rhs.nextDueOn, rhs.id)
     }
 
     /// `plans` as the queued `writes` leave them. A plan that is stopped, or whose end falls
@@ -207,6 +267,8 @@ enum RecurringProjection {
     static func applying(_ writes: [PendingWrite], to plans: [RecurringPlan], now: Date = Date()) -> [RecurringPlan] {
         writes.reduce(plans) { plans, write in
             switch write.action {
+            case .createExpense(let request, let row) where request.repeats != nil:
+                return (plans + Self.plans(in: [row], now: now)).sorted(by: isDueFirst)
             case .deleteFollowing(let base, _):
                 return plans.filter { $0.id != base.recurringExpenseId }
             case .editFollowing(let request, let base, let row, let later):

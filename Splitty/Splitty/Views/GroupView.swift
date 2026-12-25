@@ -180,7 +180,7 @@ struct GroupView: View {
         .sheet(isPresented: $showingInviteSheet) {
             if let group = session.group {
                 NavigationStack {
-                    InviteView(groupId: group.id, groupName: group.name)
+                    InviteView(groupId: group.id, groupName: group.name, outbox: session.outbox)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button(L10n.Common.done) { showingInviteSheet = false }

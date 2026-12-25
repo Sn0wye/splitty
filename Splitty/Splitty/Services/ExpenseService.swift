@@ -9,11 +9,11 @@ import Foundation
 
 /// A new expense as the form built it.
 struct NewExpenseRequest: Codable, Equatable {
-    let groupId: Int
+    var groupId: Int
     let description: String
     let amountCents: Int
     let paidBy: Int
-    let date: Date?
+    var date: Date?
     let category: ExpenseCategory
     let splitMode: ExpenseSplitMode
     let splits: [ExpenseSplitRequest]
@@ -28,16 +28,16 @@ struct NewExpenseRequest: Codable, Equatable {
 /// How a new expense repeats. The frequency and the zone travel together: the server
 /// needs the zone to know which day "the 1st" is.
 struct RepeatStart: Codable, Equatable {
-    let frequency: ExpenseRepeat
+    var frequency: ExpenseRepeat
     /// The device's IANA identifier when the expense was saved.
-    let timeZone: String
+    var timeZone: String
     /// The last day an expense may be added on, `yyyy-MM-dd`; nil when it never ends.
     var endsOn: String? = nil
 }
 
 /// An edit. Every nil field is left unchanged by the server.
 struct ExpenseUpdateRequest: Codable, Equatable {
-    let groupId: Int
+    var groupId: Int
     let expenseId: Int
     var description: String? = nil
     var amountCents: Int? = nil

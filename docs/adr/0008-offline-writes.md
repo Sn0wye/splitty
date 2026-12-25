@@ -173,8 +173,38 @@ own. The rules:
 **What needs a connection says so.** Signing in, creating an invite, looking up or accepting
 one, and deactivating or deleting the account are never queued. Each needs an answer from the
 server before the member can go on, or ends the session the queue belongs to. Without a
-network they change nothing and say that they need one. Creating a group, and creating an
-expense that repeats (it may not start before today), are still online-only.
+network they change nothing and say that they need one.
+
+**A group can be made offline.** It is in the list and open at once, under a negative id from a
+counter kept in the store. Groups and rows share the counter, so no id repeats after a relaunch
+or stands for both. The rules:
+
+- **The group's create goes first, and the rest of its writes wait for it.** When the server
+  answers, one SQLite transaction removes the create, points every other write of the group at
+  the real id, updates the saved groups list and keeps the pair of ids. If the app is killed
+  before that transaction, the create is still queued, and sending it again finds the same group
+  by its `clientId`. The pair of ids stays, so a screen or a sheet opened under the local id goes
+  on working: its session takes the real id in place, and what it saves is pointed there.
+- **Only the server can make a group a real one.** A group under a local id is never read from
+  the server. Its rows, Plans, Charts and balances are all this device's.
+- **An edit of the group is folded into its create** while the create certainly has not landed.
+  A new currency relabels the amounts waiting with it, which are all this member's. Once the
+  create may have landed, the edit is queued behind it, with the currency in its place.
+- **Leaving a group that was never sent drops it** and everything queued for it, after an alert
+  that says so. If the create may have landed, the leave is queued behind it instead.
+- **A refused create holds the group's writes.** The group stays usable, and **Unsent changes**
+  offers to try again or to discard the group with everything in it, which asks first.
+- **An invite needs the real id.** With a connection, the invite screen sends the group and
+  waits for it. Without one it says that it needs a connection.
+
+**An expense that repeats can be made offline too.** Plans lists it at once. A change to it
+before it is sent is folded into the create when it means the same thing there: any plain edit
+of its first row with "this and following", and a delete of it all. "Only this" is queued behind
+the create, because it splits the first expense from the ones that follow. Repeats that come due
+while the create waits do not show until it is sent, as with a "this and following" edit: the
+server adds them when the create arrives. The server refuses one that starts more than 30 days
+ago. The write then waits in **Unsent changes**, where **Start today** moves its start and
+keeps the number of installments.
 
 ## Consequences
 

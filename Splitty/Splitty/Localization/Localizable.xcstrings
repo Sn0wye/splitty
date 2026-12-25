@@ -6332,6 +6332,35 @@
         }
       }
     },
+    "invite.group_not_sent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This group has not been sent to Splitty yet. You can invite people once it has."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este grupo todavía no se ha enviado a Splitty. Podrás invitar a personas cuando se envíe."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce groupe n’a pas encore été envoyé à Splitty. Vous pourrez inviter des personnes une fois l’envoi fait."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este grupo ainda não foi enviado ao Splitty. Você poderá convidar pessoas depois do envio."
+          }
+        }
+      }
+    },
     "invite.interrupted" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7043,6 +7072,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sair de %@?"
+          }
+        }
+      }
+    },
+    "leave.unsent_message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This group was never saved on Splitty. It and everything you added to it are deleted from this iPhone."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este grupo nunca se guardó en Splitty. Se eliminará de este iPhone junto con todo lo que añadiste."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce groupe n’a jamais été enregistré sur Splitty. Il sera supprimé de cet iPhone avec tout ce que vous y avez ajouté."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este grupo nunca foi salvo no Splitty. Ele e tudo o que você adicionou serão excluídos deste iPhone."
           }
         }
       }
@@ -12663,6 +12721,35 @@
         }
       }
     },
+    "sync.problem_repeat_start" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This expense started repeating too long ago. Choose a new start date."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este gasto empezó a repetirse hace demasiado tiempo. Elige una nueva fecha de inicio."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette dépense a commencé à se répéter il y a trop longtemps. Choisissez une nouvelle date de début."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta despesa começou a se repetir há tempo demais. Escolha uma nova data de início."
+          }
+        }
+      }
+    },
     "sync.problem_their_balance" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13084,6 +13171,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sair com alterações não enviadas?"
+          }
+        }
+      }
+    },
+    "sync.start_today" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start today"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empezar hoy"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commencer aujourd’hui"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Começar hoje"
           }
         }
       }

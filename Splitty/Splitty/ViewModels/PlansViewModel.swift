@@ -18,10 +18,17 @@ struct PlansDataSource {
     @MainActor
     static func live(session: GroupSession) -> PlansDataSource {
         let cache = session.outbox?.cache
+        // The session's own id, not the one asked for: a group made here gets another while
+        // Plans is open. Until then the server has none of its plans.
         return PlansDataSource(
-            recurringPlans: { try await GroupService.shared.getRecurringPlans(groupId: $0) },
-            saved: { groupId in cache?.plans(groupId: groupId) ?? session.plansFromRows() },
-            save: { groupId, plans in cache?.save(plans, groupId: groupId) },
+            recurringPlans: { _ in
+                let groupId = session.groupId
+                return groupId < 0 ? [] : try await GroupService.shared.getRecurringPlans(groupId: groupId)
+            },
+            saved: { _ in cache?.plans(groupId: session.groupId) ?? session.plansFromRows() },
+            save: { _, plans in
+                if session.groupId >= 0 { cache?.save(plans, groupId: session.groupId) }
+            },
             queued: { _ in session.unsentWrites }
         )
     }

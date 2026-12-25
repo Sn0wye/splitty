@@ -12,6 +12,8 @@ struct PendingChangesSheet: View {
     /// Tells the group on screen about a write made from here.
     let report: (GroupMoneyWrite, _ groupId: Int) -> Void
     @Environment(\.dismiss) private var dismiss
+    /// The group the server refused to create, while asking whether to give it up.
+    @State private var discardedGroup: PendingWrite?
 
     var body: some View {
         NavigationStack {
@@ -43,8 +45,22 @@ struct PendingChangesSheet: View {
                     Button { dismiss() } label: { Text(L10n.Common.done) }
                 }
             }
+            .alert(
+                discardCopy.title,
+                isPresented: Binding(get: { discardedGroup != nil }, set: { if !$0 { discardedGroup = nil } }),
+                presenting: discardedGroup
+            ) { write in
+                Button(discardCopy.confirmationLabel, role: .destructive) { outbox.discard(write.id) }
+                Button(role: .cancel) {} label: { Text(L10n.Common.cancel) }
+            } message: { _ in
+                Text(discardCopy.message)
+            }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var discardCopy: LeaveCopy {
+        LeaveCopy(memberCount: 1, groupName: discardedGroup?.newGroup?.name ?? "", isOnlyHere: true)
     }
 
     /// In the order their first write was made.
@@ -82,7 +98,8 @@ struct PendingChangesSheet: View {
         if write.isMembership { return membershipActions(for: write) }
         guard let problem = write.problem else { return [] }
         let discard = PendingChangeAction(title: L10n.Sync.discard, role: .destructive) {
-            outbox.discard(write.id)
+            // A group takes everything made in it along, so that asks first.
+            if write.newGroup == nil { outbox.discard(write.id) } else { discardedGroup = write }
         }
         switch problem {
         case .conflict(let theirs):
@@ -116,6 +133,18 @@ struct PendingChangesSheet: View {
                 },
                 discard
             ]
+        case .refused where write.newGroup != nil:
+            return [PendingChangeAction(title: L10n.Common.tryAgain) { outbox.tryAgain(write.id) }, discard]
+        case .repeatStartsTooEarly:
+            // Any other day, or an end, is set by editing the expense, which is still in the group.
+            guard case .createExpense(let request, let row) = write.action, let repeats = request.repeats,
+                  let id = row.recurringExpenseId else { return [discard] }
+            return [
+                PendingChangeAction(title: L10n.Sync.startToday) {
+                    outbox.resolve(write.id) { $0.action = Self.startingToday(request, row: row, repeats: repeats, id: id) }
+                },
+                discard
+            ]
         case .refused, .outstandingBalance:
             return [discard]
         }
@@ -138,6 +167,18 @@ struct PendingChangesSheet: View {
         default:
             return nil
         }
+    }
+
+    private static func startingToday(
+        _ request: NewExpenseRequest, row: Expense, repeats: RepeatStart, id: Int
+    ) -> PendingWrite.Action {
+        let restarted = RecurringProjection.restarted(request)
+        let moved = PendingRows.applying(
+            ExpenseUpdateRequest(groupId: row.groupId, expenseId: row.id, date: restarted.date), to: row, members: []
+        )
+        return .createExpense(
+            restarted, row: RecurringProjection.starting(moved, repeating: restarted.repeats ?? repeats, as: id)
+        )
     }
 
     /// `action`, a payment or an edit of one, lowered to what may be paid.
@@ -282,6 +323,8 @@ private struct PendingChangeRow: View {
 
     private var title: String {
         switch write.action {
+        case .createGroup(let group):
+            return group.name
         case .editGroup(let edit, _):
             return [edit.name, edit.description, edit.currency?.localizedName]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -305,6 +348,7 @@ private struct PendingChangeRow: View {
     private var kind: String {
         switch write.action {
         case .createExpense: L10n.Sync.kindNewExpense
+        case .createGroup: L10n.Groups.newGroup
         case .editGroup: L10n.Sync.kindGroup
         case .leaveGroup: L10n.GroupSettings.leaveGroup
         case .removeMember: L10n.GroupSettings.removeMember
@@ -328,6 +372,7 @@ private struct PendingChangeRow: View {
                 : L10n.Sync.problemNothingOwed
         case .currencyChanged: return L10n.Sync.problemCurrency
         case .refused(let message): return message
+        case .repeatStartsTooEarly: return L10n.Sync.problemRepeatStart
         case .outstandingBalance:
             return write.isLeave ? L10n.Sync.problemYourBalance : L10n.Sync.problemTheirBalance
         }
