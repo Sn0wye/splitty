@@ -210,9 +210,11 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.Property(r => r.Frequency).IsRequired().HasConversion<string>();
             entity.Property(r => r.StartDate).IsRequired();
             entity.Property(r => r.TimeZone).IsRequired().HasMaxLength(64);
-            entity.Property(r => r.AddedThrough).IsRequired();
+            // Together these tell a save that the recurring expense moved since it was read:
+            // catch-up moves AddedThrough, and an edit may put it back but moves UpdatedAt.
+            entity.Property(r => r.AddedThrough).IsRequired().IsConcurrencyToken();
+            entity.Property(r => r.UpdatedAt).IsRequired().IsConcurrencyToken();
             entity.Property(r => r.CreatedAt).IsRequired();
-            entity.Property(r => r.UpdatedAt).IsRequired();
 
             entity.HasIndex(r => r.GroupId);
 

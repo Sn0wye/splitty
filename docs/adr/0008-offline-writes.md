@@ -20,7 +20,9 @@ codes, and the client decides the rest.
   "this and following" edit rewrites. An edit may send `baseVersion`. If the row has moved on,
   the edit is refused with `409 version_conflict` and the current row in `expense`, so the
   client can merge without another read. `Version` is an EF concurrency token, so two edits
-  racing between read and save cannot both win either.
+  racing between read and save cannot both win either. A "this and following" edit is refused
+  the same way when catch-up adds an expense while it runs (ADR 0006). The row in the answer may
+  then be the one the edit was made on, and sending it again works.
 - **`LastOpId`**, the `opId` of the last edit applied. An edit resent with the same `opId`
   answers with the row instead of refusing it as a conflict with itself.
 - **`currency`** on a write, optional: the group currency the client believed it was writing

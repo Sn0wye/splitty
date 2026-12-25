@@ -8,11 +8,21 @@ deleted one at a time. One row per repeat matches what manual entry would write;
 avoided is rows created ahead of time.
 
 Catch-up runs on `GET group` alone because opening a group sends the group, expense, and summary
-reads in parallel. If all three triggered catch-up, each due repeat would be added three times.
-Two members opening the group in the same second can still double-add. No claim or lock guards
-that yet: add a conditional `AddedThrough` update when it shows up as a bug. Deleting or
-stopping "this and following" does check it: the recurring expense goes only if its
-`AddedThrough` is still the one that was read, so an expense added meanwhile is not left behind.
+reads in parallel. If all three triggered catch-up, they would race to add the same repeats.
+
+A save that changes a recurring expense goes through only if its `AddedThrough` and `UpdatedAt`
+are still the ones that were read. Both are needed: catch-up moves `AddedThrough`, and an edit
+can put it back on the day it was but always moves `UpdatedAt`. So when two writes cross, one of
+them saves nothing:
+
+- A catch-up reads again and adds what is still due, often nothing. Two members opening the
+  group at once add each repeat once, and opening it while someone deletes the recurring expense
+  still answers.
+- A "this and following" edit or stop is refused with `409 version_conflict`, like any edit that
+  loses a race (ADR 0008). Sending it again works.
+- A "this and following" delete is done again, so an expense added meanwhile is not left behind.
+
+They read the recurring expense before its expenses, so one added in between is noticed.
 
 ## Considered Options
 
