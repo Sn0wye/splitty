@@ -91,6 +91,33 @@ public sealed class OfflineWriteTests(ApiFactory factory)
     }
 
     [Fact]
+    public async Task A_conflict_writes_the_row_like_every_other_route()
+    {
+        var group = await GroupFixture.CreateAsync(factory);
+        var expenseId = Id(await group.CreateRecurringAsync("weekly", DateTime.UtcNow));
+        var settlementId = await group.SettleAsync(4m);
+
+        var staleExpense = await group.Owner.UpdateExpenseAsync(group.Id, expenseId, new { amount = 1m, baseVersion = 7 });
+        var staleSettlement = await group.Owner.UpdateSettlementAsync(group.Id, settlementId, new { amount = 1m, baseVersion = 7 });
+
+        var expense = (await JsonAsync(staleExpense)).GetProperty("expense");
+        Assert.Equal("expense", expense.GetProperty("type").ToString());
+        Assert.Equal("rent", expense.GetProperty("category").ToString());
+        Assert.Equal("equal", expense.GetProperty("splitMode").ToString());
+        Assert.Equal("weekly", expense.GetProperty("repeat").ToString());
+        await AssertSameAsReadAsync(group, expense);
+        await AssertSameAsReadAsync(group, (await JsonAsync(staleSettlement)).GetProperty("expense"));
+    }
+
+    private static async Task AssertSameAsReadAsync(GroupFixture group, JsonElement row)
+    {
+        var read = await group.Owner.ReadJsonAsync(await group.Owner.GetExpenseAsync(group.Id, Id(row)));
+        Assert.True(JsonElement.DeepEquals(read, row), $"Read: {read}\nConflict: {row}");
+    }
+
+    private static int Id(JsonElement expense) => expense.GetProperty("id").GetInt32();
+
+    [Fact]
     public async Task A_resent_edit_answers_with_the_row_instead_of_a_conflict_with_itself()
     {
         var group = await GroupFixture.CreateAsync(factory);

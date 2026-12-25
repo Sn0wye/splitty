@@ -10,7 +10,9 @@ avoided is rows created ahead of time.
 Catch-up runs on `GET group` alone because opening a group sends the group, expense, and summary
 reads in parallel. If all three triggered catch-up, each due repeat would be added three times.
 Two members opening the group in the same second can still double-add. No claim or lock guards
-that yet: add a conditional `AddedThrough` update when it shows up as a bug.
+that yet: add a conditional `AddedThrough` update when it shows up as a bug. Deleting or
+stopping "this and following" does check it: the recurring expense goes only if its
+`AddedThrough` is still the one that was read, so an expense added meanwhile is not left behind.
 
 ## Considered Options
 
@@ -35,6 +37,12 @@ A "this and following" edit rewrites the later expenses that are still there ins
 deleting and adding them again. Each keeps its place, so the nth repeat after the edited
 expense stays the nth, and one deleted on its own stays deleted. A place whose new day is not
 due yet is dropped, because nothing is added before it is due.
+
+The edited expense's day becomes the new start, with one exception. A monthly expense from the
+31st falls on 30 September, and a yearly one from 29 February on 28 February. That is the month's
+doing, not the member's, so an edit from there that changes neither the date nor the frequency
+leaves the start where it was, and October goes back to the 31st. A date the member picks always
+becomes the start, and a new frequency counts from the day the edited expense is on.
 
 A recurring expense with an end adds no day after it, and a following edit drops a place
 after the end the same way. When it has added its last due day it is finished, not deleted:

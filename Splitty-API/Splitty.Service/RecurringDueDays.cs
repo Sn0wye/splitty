@@ -21,6 +21,25 @@ internal static class RecurringDueDays
         _ => throw new ArgumentOutOfRangeException(nameof(frequency), frequency, null)
     };
 
+    /// <summary>
+    /// Which due day after <paramref name="start"/> <paramref name="day"/> is, when a shorter
+    /// month cut it to its last day: 30 September is the 1st after 31 August. 0 when
+    /// <paramref name="day"/> is not such a day.
+    /// </summary>
+    public static int ShortenedPlace(DateOnly start, RepeatFrequency frequency, DateOnly day)
+    {
+        if (day.Day >= start.Day) return 0;
+
+        var n = frequency switch
+        {
+            RepeatFrequency.Monthly => (day.Year - start.Year) * 12 + day.Month - start.Month,
+            RepeatFrequency.Yearly => day.Year - start.Year,
+            _ => 0
+        };
+
+        return n > 0 && DueDay(start, frequency, n) == day ? n : 0;
+    }
+
     /// The first due day later than <paramref name="after"/>.
     public static DateOnly NextAfter(DateOnly start, RepeatFrequency frequency, DateOnly after)
     {

@@ -70,6 +70,11 @@ builder.Services.AddControllers(options =>
         options.JsonSerializerOptions.Converters.Add(
             new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower));
     });
+// What WriteAsJsonAsync uses. Errors written outside a controller, like a version conflict and
+// the row it carries, must name enums the way the controllers do.
+builder.Services.ConfigureHttpJsonOptions(options =>
+    options.SerializerOptions.Converters.Add(
+        new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower)));
 // Secrets arrive as Jwt__*, Google__* and R2__* from .env.
 // Failing at startup beats minting tokens signed with "" or exchanging codes as an empty client.
 //

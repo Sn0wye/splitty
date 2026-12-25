@@ -33,7 +33,8 @@ codes, and the client decides the rest.
 
 Deletion is permanent and any member may delete anything. When a delete and an edit cross,
 the delete wins in both directions. A delete never sends a version, and one that loses the
-concurrency race to an edit deletes the row anyway. An edit of a deleted row is a `404`.
+concurrency race to an edit deletes the row anyway. A "this and following" delete also takes
+an expense that catch-up adds while it runs. An edit of a deleted row is a `404`.
 Expense ids are never reused, so the client reads that `404` as "someone deleted this" and
 offers to record its edit as a new expense, which is a new row and not a restore.
 

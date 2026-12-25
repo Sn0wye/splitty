@@ -230,7 +230,9 @@ A rule that adds an ordinary expense to a group each time it comes due, weekly, 
 monthly, or yearly from a start date of today or later, until it is stopped or reaches its end.
 An end is optional: the last day an installment may be due (`EndsOn`), never before the start.
 A "this and following" edit can change it, add it, or clear it (`endsNever`), and a new start
-does not move it. Once the last due day on or before the end has been added, the recurring
+does not move it. Editing from a day a shorter month cut short (30 September for the 31st)
+keeps the start and so the 31st, unless the edit changes the date or the frequency. Once the
+last due day on or before the end has been added, the recurring
 expense is **finished**: it adds nothing more and leaves the Plans list, but its row stays,
 because its installments are numbered from it. Creating one
 adds its first expense at once, on the start date; after that, nothing is added before it is
