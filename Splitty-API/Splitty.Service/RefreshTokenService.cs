@@ -1,6 +1,7 @@
 using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Splitty.Domain.Entities;
 using Splitty.Repository.Interfaces;
@@ -11,10 +12,16 @@ namespace Splitty.Service;
 public class RefreshTokenService(
     IRefreshTokenRepository refreshTokenRepository,
     IJwtTokenIssuer tokenIssuer,
-    IOptions<JwtOptions> options
+    IOptions<JwtOptions> options,
+    ILogger<RefreshTokenService> logger
 ) : IRefreshTokenService
 {
     private const int TokenBytes = 32;
+
+    /// How long after a rotation its lost answer can be asked for again. Long enough for a trip
+    /// without network, and the time a stolen copy of the token stays useful if the phone never
+    /// refreshes again.
+    private static readonly TimeSpan RecoveryWindow = TimeSpan.FromDays(30);
 
     public async Task<string> IssueAsync(User user)
     {
@@ -27,9 +34,9 @@ public class RefreshTokenService(
 
     public async Task<TokenPair?> RotateAsync(string rawToken)
     {
-        var current = await refreshTokenRepository.GetByHashAsync(Hash(rawToken));
+        var presented = await refreshTokenRepository.GetByHashAsync(Hash(rawToken));
 
-        if (current is null || current.ExpiresAt <= DateTime.UtcNow)
+        if (presented?.Token is not { } current || current.ExpiresAt <= DateTime.UtcNow)
         {
             return null;
         }
@@ -41,34 +48,50 @@ public class RefreshTokenService(
             return null;
         }
 
-        if (current.RevokedAt is null)
+        var recovers = current.RevokedAt is not null;
+
+        if (recovers && !(presented.ReplacementIsLive && current.RevokedAt > DateTime.UtcNow - RecoveryWindow))
         {
-            var (raw, replacement) = Create(current.UserId, current.FamilyId);
+            // A token that is finished came back: either the client or someone holding a copy
+            // is replaying it, and the server cannot tell which. Ending the family stops both.
+            await refreshTokenRepository.RevokeFamilyAsync(current);
 
-            if (await refreshTokenRepository.TryRotateAsync(current.Id, replacement))
-            {
-                return new TokenPair(tokenIssuer.Issue(current.User), raw);
-            }
-
-            // Lost the race to a concurrent refresh with the same token. The client sends
-            // one refresh at a time, so two in flight is treated as the reuse it looks like.
+            return null;
         }
 
-        // A token that was already used came back: either the client or someone holding a
-        // copy is replaying it, and the server cannot tell which. Ending the family stops
-        // both.
-        await refreshTokenRepository.RevokeFamilyAsync(current.FamilyId);
+        var (raw, replacement) = Create(current.UserId, current.FamilyId);
 
-        return null;
+        // The token was used but nobody used its replacement, so the answer that carried it was
+        // probably lost. Only its hash is stored, so it cannot be sent again: another takes its
+        // place. Whoever does hold it ends the family by presenting it.
+        var saved = recovers
+            ? await refreshTokenRepository.TryReplaceUnusedAsync(current, replacement)
+            : await refreshTokenRepository.TryRotateAsync(current, replacement);
+
+        if (!saved)
+        {
+            // Another request changed the family first. This may be the one the client gave up
+            // on, and acting on it would revoke the token the client has just been given.
+            throw new RefreshOvertakenException();
+        }
+
+        if (recovers)
+        {
+            logger.LogInformation(
+                "Reissued the unused refresh token of user {UserId} in family {FamilyId}, first issued at {RotatedAt}",
+                current.UserId, current.FamilyId, current.RevokedAt);
+        }
+
+        return new TokenPair(tokenIssuer.Issue(current.User), raw);
     }
 
     public async Task RevokeFamilyAsync(string rawToken)
     {
-        var token = await refreshTokenRepository.GetByHashAsync(Hash(rawToken));
+        var presented = await refreshTokenRepository.GetByHashAsync(Hash(rawToken));
 
-        if (token is not null)
+        if (presented is not null)
         {
-            await refreshTokenRepository.RevokeFamilyAsync(token.FamilyId);
+            await refreshTokenRepository.RevokeFamilyAsync(presented.Token);
         }
     }
 
