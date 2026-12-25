@@ -392,8 +392,16 @@ public sealed class RecurringExpenseTests : IDisposable
         var second = Id(ExpenseOn(expenses, Day(2030, 1, 22)));
         var third = Id(ExpenseOn(expenses, Day(2030, 1, 29)));
 
-        // Runs after the delete has read the rows and before it writes.
+        await _factory.WaitForSettledAsync(group.Id);
+
+        // Both members use this host: a second one's worker would replay the group at the same
+        // time (invariant 4).
         var interceptor = new CommandInterceptor();
+        using var host = _factory.WithInterceptor(interceptor);
+        host.Services.GetRequiredService<TestClock>().Set(Now.AddDays(21));
+        var guest = ApiClient.Create(host, group.GuestToken);
+
+        // Runs after the delete has read the rows and before it writes.
         interceptor.Before(
             command => command.CommandText.Contains("DELETE FROM \"Expense\""),
             async () =>
@@ -401,28 +409,26 @@ public sealed class RecurringExpenseTests : IDisposable
                 var response = await (racing switch
                 {
                     "edits this expense" =>
-                        group.Guest.UpdateExpenseAsync(group.Id, second, new { description = "Edited" }),
+                        guest.UpdateExpenseAsync(group.Id, second, new { description = "Edited" }),
                     "edits a later expense" =>
-                        group.Guest.UpdateExpenseAsync(group.Id, third, new { description = "Edited" }),
+                        guest.UpdateExpenseAsync(group.Id, third, new { description = "Edited" }),
                     // Moves this expense and every later one, and adds one the delete never read.
                     "edits this and following" =>
-                        group.Guest.UpdateExpenseAsync(group.Id, second, "following",
+                        guest.UpdateExpenseAsync(group.Id, second, "following",
                             new { date = new DateTime(2030, 1, 16, 0, 0, 0, DateTimeKind.Utc) }),
                     "moves this expense after the others" =>
-                        group.Guest.UpdateExpenseAsync(group.Id, second, new { date = new DateTime(2030, 2, 20, 0, 0, 0, DateTimeKind.Utc) }),
+                        guest.UpdateExpenseAsync(group.Id, second, new { date = new DateTime(2030, 2, 20, 0, 0, 0, DateTimeKind.Utc) }),
                     "moves this expense before the first" =>
-                        group.Guest.UpdateExpenseAsync(group.Id, second, new { date = new DateTime(2030, 1, 10, 0, 0, 0, DateTimeKind.Utc) }),
+                        guest.UpdateExpenseAsync(group.Id, second, new { date = new DateTime(2030, 1, 10, 0, 0, 0, DateTimeKind.Utc) }),
                     "moves a later expense before this one" =>
-                        group.Guest.UpdateExpenseAsync(group.Id, third, new { date = new DateTime(2030, 1, 20, 0, 0, 0, DateTimeKind.Utc) }),
-                    "deletes this expense" => group.Guest.DeleteExpenseAsync(group.Id, second),
-                    "deletes a later expense" => group.Guest.DeleteExpenseAsync(group.Id, third),
-                    "deletes this and following" => group.Guest.DeleteExpenseAsync(group.Id, second, "following"),
+                        guest.UpdateExpenseAsync(group.Id, third, new { date = new DateTime(2030, 1, 20, 0, 0, 0, DateTimeKind.Utc) }),
+                    "deletes this expense" => guest.DeleteExpenseAsync(group.Id, second),
+                    "deletes a later expense" => guest.DeleteExpenseAsync(group.Id, third),
+                    "deletes this and following" => guest.DeleteExpenseAsync(group.Id, second, "following"),
                     _ => throw new ArgumentOutOfRangeException(nameof(racing), racing, null)
                 });
                 response.EnsureSuccessStatusCode();
             });
-        using var host = _factory.WithInterceptor(interceptor);
-        host.Services.GetRequiredService<TestClock>().Set(Now.AddDays(21));
 
         var deleted = await ApiClient.Create(host, group.OwnerToken).DeleteExpenseAsync(group.Id, second, "following");
         await interceptor.Fired;
