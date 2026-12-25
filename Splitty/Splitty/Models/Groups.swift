@@ -84,7 +84,7 @@ extension Group {
 }
 
 // MARK: - Group Member Model
-struct GroupMember: Codable, Identifiable {
+struct GroupMember: Codable, Identifiable, Equatable {
     let id: Int
     let userId: Int
     let name: String

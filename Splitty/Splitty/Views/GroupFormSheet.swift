@@ -14,9 +14,10 @@ struct GroupFormSheet: View {
     
     private let onSaved: (Int) -> Void
     
-    init(group: GroupDetail? = nil, isReview: Bool = false, onSaved: @escaping (Int) -> Void) {
+    init(group: GroupDetail? = nil, outbox: Outbox? = nil, isReview: Bool = false, onSaved: @escaping (Int) -> Void) {
         _viewModel = StateObject(wrappedValue: GroupFormViewModel(
             existingGroupId: group?.id,
+            outbox: outbox,
             name: group?.name ?? "",
             description: group?.description ?? "",
             currency: group?.currency ?? .preferred()

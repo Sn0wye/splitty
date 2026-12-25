@@ -15,6 +15,12 @@ struct OutboxTransport {
     /// The group's rows as they are now, read when a write met a newer row it was not told
     /// about, or one that is gone or no longer repeats.
     var expenses: (_ groupId: Int) async throws -> [Expense]
+    /// Answers with the group's details as stored.
+    var updateGroup: (_ groupId: Int, _ edit: GroupEdit) async throws -> GroupMutationResponse
+    var leave: (_ groupId: Int) async throws -> Void
+    var removeMember: (_ groupId: Int, _ userId: Int) async throws -> Void
+    /// `photo` is the image `edit` sets, if it sets one.
+    var updateProfile: (_ edit: ProfileEdit, _ photo: Data?) async throws -> User
 
     static let live = OutboxTransport(
         create: { try await ExpenseService.shared.createExpense($0) },
@@ -36,7 +42,15 @@ struct OutboxTransport {
         deleteFollowing: {
             try await ExpenseService.shared.deleteExpense(groupId: $0, expenseId: $1, scope: .following)
         },
-        expenses: { try await ExpenseService.shared.getExpenses(groupId: $0) }
+        expenses: { try await ExpenseService.shared.getExpenses(groupId: $0) },
+        updateGroup: { groupId, edit in
+            try await GroupService.shared.updateGroup(
+                id: groupId, name: edit.name, description: edit.description, currency: edit.currency
+            )
+        },
+        leave: { try await GroupService.shared.leave(groupId: $0) },
+        removeMember: { try await GroupService.shared.removeMember(groupId: $0, userId: $1) },
+        updateProfile: { try await ProfileService.shared.update($0, photo: $1) }
     )
 }
 
@@ -86,6 +100,9 @@ final class Outbox: ObservableObject {
     private(set) var userId: Int?
 
     let events = PassthroughSubject<OutboxEvent, Never>()
+    /// The member's profile as the server stored it, sent before the write that changed it
+    /// leaves the queue.
+    let savedProfiles = PassthroughSubject<User, Never>()
 
     private let store: LocalStore
     private let transport: OutboxTransport
@@ -93,6 +110,9 @@ final class Outbox: ObservableObject {
     private var monitor: NWPathMonitor?
     private var drainTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
+    /// Writes that failed on their own and wait for `setAsideTask` without holding up the rest.
+    private var setAside: Set<UUID> = []
+    private var setAsideTask: Task<Void, Never>?
     private var waiters: [UUID: CheckedContinuation<SubmitResult, Never>] = [:]
     /// Writes whose first send a screen is waiting on: a refusal drops them and is shown
     /// there instead of being kept as a problem.
@@ -125,10 +145,12 @@ final class Outbox: ObservableObject {
         drainTask = nil
         retryTask?.cancel()
         retryTask = nil
+        stopWaitingAside()
         sendingId = nil
         self.userId = userId
         writes = userId.map(store.pendingWrites(user:)) ?? []
-        nextLocalId = min(-1_000_000, (writes.map(\.row.id).min() ?? 0) - 1)
+        nextLocalId = min(-1_000_000, (writes.compactMap(\.row?.id).min() ?? 0) - 1)
+        dropUnusedPhotos()
         drain()
     }
 
@@ -155,6 +177,43 @@ final class Outbox: ObservableObject {
 
     func isSending(_ write: PendingWrite) -> Bool { sendingId == write.id }
 
+    /// Whether the member left `groupId` here and the server has not refused it: the group is
+    /// not shown, but nothing kept for it is deleted until the server confirms.
+    func isLeaving(_ groupId: Int) -> Bool {
+        writes.contains { $0.isLeave && $0.groupId == groupId && $0.problem == nil }
+    }
+
+    /// `group` with the changes to it that are still on this device.
+    func shown(_ group: Group) -> Group {
+        writes.reduce(group) { $1.problem == nil ? $1.applied(to: $0) : $0 }
+    }
+
+    /// `groups` as this device shows them: with its unsent changes, without the ones left.
+    func shown(_ groups: [Group]) -> [Group] {
+        groups.filter { !isLeaving($0.id) }.map(shown)
+    }
+
+    /// `user`, the signed-in member, with the name and photo still on this device.
+    func shown(_ user: User) -> User {
+        guard user.id == userId else { return user }
+        return writes.filter { $0.problem == nil }.compactMap(\.profileEdit).reduce(user) { user, edit in
+            var user = user
+            if let name = edit.name { user.name = name }
+            switch edit.photo {
+            case .set(let file): user.avatarURL = store.photoURL(file, user: user.id)
+            // Which picture takes its place is the server's to say, so initials until then.
+            case .remove: user.avatarURL = nil
+            case nil: break
+            }
+            return user
+        }
+    }
+
+    /// Whether `write` is fine itself but follows one that needs the member.
+    func isHeldByAProblem(_ write: PendingWrite) -> Bool {
+        write.problem == nil && heldWrites().contains(write.id)
+    }
+
     /// A negative id for a row that exists only on this device. Far from the ids the session
     /// gives its own pending payments, so the two never meet.
     func makeLocalId() -> Int {
@@ -169,7 +228,7 @@ final class Outbox: ObservableObject {
     /// returns the error, so the screen that made it can say why, the same as online.
     func submit(_ write: PendingWrite, timeout: Duration = .seconds(8)) async -> SubmitResult {
         guard let queued = enqueue(write) else { return .queued }
-        guard isOnline else { return .queued }
+        guard isOnline, !isHeldByAProblem(queued) else { return .queued }
         submitted.insert(queued.id)
         let result = await withCheckedContinuation { continuation in
             waiters[queued.id] = continuation
@@ -193,6 +252,18 @@ final class Outbox: ObservableObject {
         return result
     }
 
+    /// Queues a change to the member's profile. `photo` is an image already prepared for
+    /// upload, kept in a file until the server has it.
+    func submitProfile(name: String? = nil, photo: Data? = nil, removesPhoto: Bool = false) async throws -> SubmitResult {
+        var edit = ProfileEdit(name: name, photo: removesPhoto ? .remove : nil)
+        if let photo, let userId {
+            guard let file = store.savePhoto(photo, user: userId) else { throw AvatarUploadError.encodingFailed }
+            edit.photo = .set(file: file)
+        }
+        // Queued before anything else can run: a photo no write names is deleted.
+        return await submit(PendingWrite(id: UUID(), groupId: nil, action: .editProfile(edit)))
+    }
+
     /// Drops a write the member chose not to keep. The write on the wire cannot be recalled.
     func discard(_ id: UUID) {
         guard sendingId != id, let index = writes.firstIndex(where: { $0.id == id }) else { return }
@@ -200,10 +271,14 @@ final class Outbox: ObservableObject {
         var dropped = [write]
         if write.changes.contains(where: { $0.before == nil }) {
             // Without the row it was to add, there is nothing left for a later change to it.
-            dropped += writes.filter { $0.touches(write.row.id) && $0.id != sendingId }
+            let ids = Set(write.changes.map(\.id))
+            dropped += writes.filter { $0.id != sendingId && $0.changes.contains { ids.contains($0.id) } }
             writes.removeAll { later in dropped.contains { $0.id == later.id } }
         }
         let changed = redoWrites(from: index, without: write)
+        if case .editGroup(let edit, let base) = write.action, let dropped = edit.currency, let kept = base.currency {
+            restamp(write.groupId, from: dropped, to: kept, in: index..<writes.endIndex)
+        }
         persist()
         for write in dropped { events.send(.dropped(write)) }
         for write in changed { events.send(.changed(write)) }
@@ -226,13 +301,12 @@ final class Outbox: ObservableObject {
         return changed
     }
 
-    /// Drops every write of a group this member can no longer write to.
-    func dropWrites(groupId: Int) {
-        let dropped = writes.filter { $0.groupId == groupId && $0.id != sendingId }
-        guard !dropped.isEmpty else { return }
-        writes.removeAll { write in dropped.contains { $0.id == write.id } }
-        persist()
-        for write in dropped { events.send(.dropped(write)) }
+    /// Sends a refused leave or removal again. It goes behind what the member has done since,
+    /// such as the payment that settled the balance.
+    func tryAgain(_ id: UUID) {
+        guard let index = writes.firstIndex(where: { $0.id == id }) else { return }
+        if writes[index].isMembership { writes.append(writes.remove(at: index)) }
+        resolve(id) { _ in }
     }
 
     /// Clears a write's problem with the change the member chose, and sends it again.
@@ -241,6 +315,7 @@ final class Outbox: ObservableObject {
         change(&writes[index])
         writes[index].problem = nil
         writes[index].attempts = 0
+        setAside.remove(id)
         persist()
         events.send(.changed(writes[index]))
         drain()
@@ -250,6 +325,7 @@ final class Outbox: ObservableObject {
     func resume() {
         retryTask?.cancel()
         retryTask = nil
+        stopWaitingAside()
         drain()
     }
 
@@ -261,21 +337,102 @@ final class Outbox: ObservableObject {
             return mergeDelete(write)
         case .deleteFollowing(let base, let later):
             return mergeDeleteFollowing(write, base: base, later: later)
+        case .editGroup(let edit, _):
+            return mergeGroupEdit(write, edit)
+        case .leaveGroup, .removeMember:
+            // The one asked for last stands for the earlier ones, refused ones included.
+            writes.removeAll {
+                $0.id != sendingId && $0.groupId == write.groupId && Self.isSameMembership($0.action, write.action)
+            }
+            return add(write)
+        case .editProfile(let edit):
+            // Safe even if the earlier one landed: a profile change is applied again whole.
+            if let index = writes.lastIndex(where: { $0.profileEdit != nil }), writes[index].id != sendingId,
+               let earlier = writes[index].profileEdit {
+                writes[index].action = .editProfile(ProfileEdit(name: edit.name ?? earlier.name,
+                                                                photo: edit.photo ?? earlier.photo))
+                writes[index].problem = nil
+                setAside.remove(writes[index].id)
+                return nil
+            }
+            return add(write)
         default:
             break
         }
+        guard let row = write.row else { return add(write) }
 
         // Only the last write to the row can take this one in: folding into an earlier one
-        // would move this change ahead of whatever was made in between.
-        if let index = writes.lastIndex(where: { $0.touches(write.row.id) }),
+        // would move this change ahead of whatever was made in between. A change of the
+        // group's currency in between splits them too: each amount goes out in the currency
+        // the group has when it arrives.
+        if let index = writes.lastIndex(where: { $0.touches(row.id) }),
            writes[index].id != sendingId, !writes[index].mayBeApplied,
+           !writes[index...].contains(where: { $0.relabels && $0.groupId == write.groupId }),
            let folded = Self.folding(write.action, into: writes[index]) {
             writes[index].action = folded
             writes[index].problem = nil
             return nil
         }
-        writes.append(write)
+        return add(write)
+    }
+
+    /// Puts `write` last, or ahead of a queued leave of its group: the server refuses anything
+    /// that arrives after it.
+    private func add(_ write: PendingWrite) -> PendingWrite {
+        if let groupId = write.groupId, !write.isLeave,
+           let leave = writes.firstIndex(where: {
+               $0.isLeave && $0.groupId == groupId && $0.problem == nil && $0.id != sendingId
+           }) {
+            writes.insert(write, at: leave)
+        } else {
+            writes.append(write)
+        }
         return write
+    }
+
+    private static func isSameMembership(_ lhs: PendingWrite.Action, _ rhs: PendingWrite.Action) -> Bool {
+        switch (lhs, rhs) {
+        case (.leaveGroup, .leaveGroup): true
+        case (.removeMember(let one), .removeMember(let other)): one.userId == other.userId
+        default: false
+        }
+    }
+
+    /// One edit of the group's details, the later value of each. A new currency is not moved
+    /// ahead of amounts written in the old one.
+    private func mergeGroupEdit(_ write: PendingWrite, _ edit: GroupEdit) -> PendingWrite? {
+        guard let index = writes.lastIndex(where: {
+            if case .editGroup = $0.action { $0.groupId == write.groupId } else { false }
+        }), writes[index].id != sendingId, case .editGroup(let earlier, let base) = writes[index].action,
+            edit.currency == nil || !writes[index...].contains(where: { $0.groupId == write.groupId && $0.currency != nil })
+        else { return add(write) }
+
+        var merged = earlier.adding(edit)
+        // Back to how it was: nothing to send, unless the server may have the first one.
+        if !writes[index].mayBeApplied { merged = merged.changes(against: base) }
+        if merged.isEmpty {
+            events.send(.dropped(writes.remove(at: index)))
+        } else {
+            writes[index].action = .editGroup(merged, base: base)
+            writes[index].problem = nil
+        }
+        return nil
+    }
+
+    /// Gives this group's writes in `range` that carry `old` the currency the group has now.
+    /// The member relabelled the group themselves, and that relabels these amounts with it
+    /// (ADR 0007). Stops at the next change of currency, which starts from the new one.
+    private func restamp(_ groupId: Int?, from old: Currency, to new: Currency, in range: Range<Int>) {
+        for index in range where writes[index].groupId == groupId && writes[index].id != sendingId {
+            if case .editGroup(let edit, var base) = writes[index].action, edit.currency != nil {
+                base.currency = new
+                writes[index].action = .editGroup(edit, base: base)
+                return
+            }
+            guard writes[index].currency == old else { continue }
+            writes[index].currency = new
+            if writes[index].problem == .currencyChanged { writes[index].problem = nil }
+        }
     }
 
     /// `queued` carrying `edit` as well, or nil when the two must go out one after the other.
@@ -284,7 +441,7 @@ final class Outbox: ObservableObject {
         // The member still has to choose between their edit and another member's.
         case .conflict, .deletedElsewhere: return nil
         // A corrected write may well be accepted now.
-        case nil, .overCap, .currencyChanged, .refused: break
+        case nil, .overCap, .currencyChanged, .refused, .outstandingBalance: break
         }
         switch (edit, queued.action) {
         case (.editExpense(let request, _, let row), .createExpense(let create, _)):
@@ -314,8 +471,9 @@ final class Outbox: ObservableObject {
     /// A delete takes the place of the edits still queued for its row, and of the row itself
     /// when the server never had it.
     private func mergeDelete(_ write: PendingWrite) -> PendingWrite? {
+        guard let row = write.row else { return add(write) }
         var delete = write
-        while let index = writes.lastIndex(where: { $0.touches(write.row.id) }), writes[index].id != sendingId {
+        while let index = writes.lastIndex(where: { $0.touches(row.id) }), writes[index].id != sendingId {
             let queued = writes[index]
             switch queued.action {
             case .createExpense where !queued.mayBeApplied, .settle where !queued.mayBeApplied:
@@ -341,8 +499,7 @@ final class Outbox: ObservableObject {
             }
             break
         }
-        writes.append(delete)
-        return delete
+        return add(delete)
     }
 
     /// A "this and following" delete takes the place of the queued edits of the rows it
@@ -363,7 +520,7 @@ final class Outbox: ObservableObject {
             let movesDate = changes.contains { change in
                 change.after.map { $0.effectiveDate != change.before?.effectiveDate } ?? false
             }
-            if isEdit, !movesDate, queued.id != sendingId, removed.contains(queued.row.id),
+            if isEdit, !movesDate, queued.id != sendingId, queued.row.map({ removed.contains($0.id) }) == true,
                kept.isDisjoint(with: changes.map(\.id)) {
                 writes.remove(at: index)
                 for change in changes { rows[change.id] = change.before }
@@ -376,8 +533,7 @@ final class Outbox: ObservableObject {
             base: rows.removeValue(forKey: base.id) ?? base,
             later: rows.values.sorted { $0.id < $1.id }
         )
-        writes.append(delete)
-        return delete
+        return add(delete)
     }
 
     private static func applying(_ edit: ExpenseUpdateRequest, to create: NewExpenseRequest) -> NewExpenseRequest {
@@ -438,11 +594,24 @@ final class Outbox: ObservableObject {
 
             switch outcome {
             case .confirmed(let row):
-                writes.removeAll { $0.id == next.id }
                 followOn(from: next, stored: row)
+                writes.removeAll { $0.id == next.id }
                 persist()
+                cache?.record(next)
                 events.send(.confirmed(next, row: row))
                 resume(next.id, with: .confirmed(row))
+            case .groupSaved(let stored):
+                followOn(from: next, stored: nil)
+                writes.removeAll { $0.id == next.id }
+                persist()
+                // What the server kept is what the group is now, whatever was asked for.
+                var saved = next
+                if case .editGroup(let edit, let base) = next.action {
+                    saved.action = .editGroup(edit.adding(stored.details), base: base)
+                }
+                cache?.record(saved)
+                events.send(.confirmed(saved, row: nil))
+                resume(next.id, with: .confirmed(nil))
             case .rebased(var rebased):
                 if let index = writes.firstIndex(where: { $0.id == next.id }) {
                     rebased.mayHaveLanded = false
@@ -455,6 +624,13 @@ final class Outbox: ObservableObject {
                     writes[index].attempts += 1
                     writes[index].mayHaveLanded = next.mayBeApplied || mayHaveLanded
                     persist()
+                    // Photo storage being down, or one group's balances still pending, says
+                    // nothing about the other writes, so those go on.
+                    if next.profileEdit != nil || next.isMembership {
+                        waitAside(next.id, after: writes[index].attempts)
+                        resume(next.id, with: .queued)
+                        continue
+                    }
                     scheduleRetry(after: writes[index].attempts)
                 }
                 resume(next.id, with: .queued)
@@ -490,29 +666,58 @@ final class Outbox: ObservableObject {
             // write has to meet that one as a conflict, not overwrite it unseen.
             if let stored, stored.version != base.version.map({ $0 + 1 }) { edited.remove(base.id) }
             for index in writes.indices { writes[index] = writes[index].countingOwnEdit(of: edited) }
-        case .deleteExpense, .deleteSettlement, .deleteFollowing:
+        case .editGroup(let edit, let base):
+            // An amount written before the change and still here waits on the member.
+            guard let new = edit.currency, let old = base.currency,
+                  let index = writes.firstIndex(where: { $0.id == sent.id }) else { return }
+            restamp(sent.groupId, from: old, to: new, in: writes.startIndex..<index)
+        case .deleteExpense, .deleteSettlement, .deleteFollowing, .leaveGroup, .removeMember, .editProfile:
             break
         }
     }
 
-    /// The first write in order with no problem whose rows no earlier write with a problem
-    /// touches, so a write the member must resolve holds back only what depends on it.
+    /// The first write in order that nothing holds back.
     private func nextReady() -> PendingWrite? {
-        var blockedRows: Set<Int> = []
+        let held = heldWrites(including: setAside)
+        return writes.first { !held.contains($0.id) }
+    }
+
+    /// The writes that cannot go out: the ones with a problem, those in `waiting`, and
+    /// whatever was made on top of either.
+    private func heldWrites(including waiting: Set<UUID> = []) -> Set<UUID> {
+        var held: Set<UUID> = []
+        var rows: Set<Int> = []
+        var groups: Set<Int> = []
+        var relabelledGroups: Set<Int> = []
+        var holdsProfile = false
         for write in writes {
-            let rows = write.changes.map(\.id)
-            if write.problem != nil || !blockedRows.isDisjoint(with: rows) {
-                // What waits behind a blocked write is made on it, so it blocks its rows too.
-                blockedRows.formUnion(rows)
-                continue
+            let ids = write.changes.map(\.id)
+            let hasAmounts = write.currency != nil || write.relabels
+            let isHeld = write.problem != nil || waiting.contains(write.id)
+                || !rows.isDisjoint(with: ids)
+                || write.profileEdit != nil && holdsProfile
+                // Amounts in the new currency wait for the group to have it.
+                || write.groupId.map { hasAmounts && relabelledGroups.contains($0) } == true
+                // Once out of the group, nobody can send what is still waiting on them; and a
+                // member's last payments go before the member.
+                || write.groupId.map { write.isMembership && groups.contains($0) } == true
+            guard isHeld else { continue }
+            held.insert(write.id)
+            // What waits behind a held write is made on it, so it holds its rows too.
+            rows.formUnion(ids)
+            if write.profileEdit != nil { holdsProfile = true }
+            // A refused leave or removal changed nothing, so nothing depends on it.
+            if let groupId = write.groupId, !(write.isMembership && write.problem != nil) {
+                groups.insert(groupId)
+                if write.relabels { relabelledGroups.insert(groupId) }
             }
-            return write
         }
-        return nil
+        return held
     }
 
     private enum Outcome {
         case confirmed(Expense?)
+        case groupSaved(GroupMutationResponse)
         /// Try again later.
         case retry(mayHaveLanded: Bool)
         /// Try again at once, as this: merged onto a newer row, or made to fit it.
@@ -521,6 +726,8 @@ final class Outbox: ObservableObject {
     }
 
     private func send(_ write: PendingWrite) async -> Outcome {
+        if let edit = write.profileEdit { return await sendProfile(edit, as: write) }
+        guard let groupId = write.groupId else { return .confirmed(nil) }
         do {
             switch write.action {
             case .createExpense(let request, _):
@@ -532,12 +739,12 @@ final class Outbox: ObservableObject {
                 request.opId = write.id
                 return .confirmed(try await transport.update(request))
             case .deleteExpense(let base):
-                try await transport.deleteExpense(write.groupId, base.id)
+                try await transport.deleteExpense(groupId, base.id)
                 return .confirmed(nil)
             case .settle(let draft, _):
-                return .confirmed(try await transport.settle(write.groupId, draft, write.id))
+                return .confirmed(try await transport.settle(groupId, draft, write.id))
             case .deleteSettlement(let base):
-                try await transport.deleteSettlement(write.groupId, base.id)
+                try await transport.deleteSettlement(groupId, base.id)
                 return .confirmed(nil)
             case .editSettlement(let request, let base, _):
                 var request = request
@@ -552,14 +759,24 @@ final class Outbox: ObservableObject {
                 do {
                     return .confirmed(try await transport.update(request))
                 } catch let error as APIError where error.isBadRequest {
-                    return try await editStoppedSeries(write, request: request, base: base, row: row, refusal: error)
+                    return try await editStoppedSeries(write, groupId: groupId, request: request, base: base, row: row, refusal: error)
                 }
             case .deleteFollowing(let base, let later):
                 do {
-                    try await transport.deleteFollowing(write.groupId, base.id)
+                    try await transport.deleteFollowing(groupId, base.id)
                 } catch let error as APIError where error.isBadRequest || error.isAlreadyGone {
-                    try await deleteWhatIsLeft(of: base, later: later, groupId: write.groupId, refusal: error)
+                    try await deleteWhatIsLeft(of: base, later: later, groupId: groupId, refusal: error)
                 }
+                return .confirmed(nil)
+            case .editGroup(let edit, _):
+                return .groupSaved(try await transport.updateGroup(groupId, edit))
+            case .leaveGroup:
+                try await transport.leave(groupId)
+                return .confirmed(nil)
+            case .removeMember(let member):
+                try await transport.removeMember(groupId, member.userId)
+                return .confirmed(nil)
+            case .editProfile:
                 return .confirmed(nil)
             }
         } catch let error as APIError {
@@ -572,13 +789,33 @@ final class Outbox: ObservableObject {
         }
     }
 
+    private func sendProfile(_ edit: ProfileEdit, as write: PendingWrite) async -> Outcome {
+        do {
+            var photo: Data?
+            if let file = edit.photoFile {
+                guard let userId, let saved = store.photo(file, user: userId) else {
+                    throw AvatarUploadError.encodingFailed
+                }
+                photo = saved
+            }
+            let user = try await transport.updateProfile(edit, photo)
+            // Signed out, or someone else signed in, while it was on the way.
+            if !Task.isCancelled { savedProfiles.send(user) }
+            return .confirmed(nil)
+        } catch let error as AvatarUploadError {
+            return .problem(.refused(message: error.displayMessage), error)
+        } catch {
+            return classify(error, for: write)
+        }
+    }
+
     /// A conflict whose answer did not carry the newer row in a form this build reads: the
     /// API writes that row's `type`, `category` and `splitMode` as numbers there, unlike
     /// everywhere else. Reads the row instead.
     private func conflict(of write: PendingWrite, message: String?, refusal: APIError) async -> Outcome {
         do {
-            let rows = try await transport.expenses(write.groupId)
-            guard let theirs = rows.first(where: { $0.id == write.row.id }) else {
+            let rows = try await transport.expenses(write.groupId ?? 0)
+            guard let theirs = rows.first(where: { $0.id == write.row?.id }) else {
                 return .problem(.deletedElsewhere, refusal)
             }
             return classify(APIError.versionConflict(current: theirs, message: message), for: write)
@@ -592,12 +829,13 @@ final class Outbox: ObservableObject {
     /// out as one of this expense alone.
     private func editStoppedSeries(
         _ write: PendingWrite,
+        groupId: Int,
         request: ExpenseUpdateRequest,
         base: Expense,
         row: Expense,
         refusal: APIError
     ) async throws -> Outcome {
-        guard let now = try await transport.expenses(write.groupId).first(where: { $0.id == base.id }),
+        guard let now = try await transport.expenses(groupId).first(where: { $0.id == base.id }),
               now.recurringExpenseId == nil
         else { throw refusal }
         var plain = request
@@ -672,6 +910,14 @@ final class Outbox: ObservableObject {
             return .retry(mayHaveLanded: false)
         case .refused(_, .balancesPending, _):
             return .retry(mayHaveLanded: false)
+        case .refused(_, .outstandingBalance, _):
+            return .problem(.outstandingBalance, error)
+        // The leave route answers 403 only to someone who is not in the group, and the
+        // removal route 404 only when the person to remove is not: either way it is done,
+        // by an earlier send whose answer was lost or by someone else. A removal's 403 is a
+        // real refusal, since it is this member who is no longer in the group.
+        case .httpError(403, _) where write.isLeave, .httpError(404, _) where write.isMembership:
+            return .confirmed(nil)
         case .httpError(404, _):
             // A delete of a row that is gone already holds. An edit of one lost to a delete.
             if write.isDelete { return .confirmed(nil) }
@@ -705,7 +951,8 @@ final class Outbox: ObservableObject {
             // changed on this one alone would spread to all of them. The member decides.
             guard FieldGroup.changes(from: base, to: theirs).isEmpty else { return nil }
             merged.action = .editFollowing(EditMerge.overwriting(request, theirs: theirs), base: theirs, row: row, later: later)
-        case .createExpense, .settle, .deleteExpense, .deleteSettlement, .deleteFollowing:
+        case .createExpense, .settle, .deleteExpense, .deleteSettlement, .deleteFollowing,
+             .editGroup, .leaveGroup, .removeMember, .editProfile:
             return nil
         }
         return merged
@@ -726,19 +973,40 @@ final class Outbox: ObservableObject {
     /// row deleted elsewhere is kept instead: the member resolves it from the queue.
     private static func dropsOnFirstSend(_ problem: PendingWrite.Problem) -> Bool {
         switch problem {
-        case .refused, .overCap, .currencyChanged: true
+        case .refused, .overCap, .currencyChanged, .outstandingBalance: true
         case .conflict, .deletedElsewhere: false
         }
     }
 
     private func scheduleRetry(after attempts: Int) {
         retryTask?.cancel()
-        let delay = Self.retryDelays[min(max(attempts - 1, 0), Self.retryDelays.count - 1)]
+        let delay = Self.retryDelay(after: attempts)
         retryTask = Task { [weak self] in
             do { try await self?.wait(delay) } catch { return }
             self?.retryTask = nil
             self?.drain()
         }
+    }
+
+    private func waitAside(_ id: UUID, after attempts: Int) {
+        setAside.insert(id)
+        setAsideTask?.cancel()
+        let delay = Self.retryDelay(after: attempts)
+        setAsideTask = Task { [weak self] in
+            do { try await self?.wait(delay) } catch { return }
+            self?.stopWaitingAside()
+            self?.drain()
+        }
+    }
+
+    private func stopWaitingAside() {
+        setAsideTask?.cancel()
+        setAsideTask = nil
+        setAside = []
+    }
+
+    private static func retryDelay(after attempts: Int) -> Duration {
+        retryDelays[min(max(attempts - 1, 0), retryDelays.count - 1)]
     }
 
     private func resume(_ id: UUID, with result: SubmitResult) {
@@ -748,11 +1016,24 @@ final class Outbox: ObservableObject {
     private func persist() {
         guard let userId else { return }
         store.savePendingWrites(writes, user: userId)
+        dropUnusedPhotos()
+    }
+
+    /// Deletes the saved photos no queued write will upload: sent, replaced or discarded.
+    private func dropUnusedPhotos() {
+        guard let userId else { return }
+        store.keepPhotos(writes.compactMap(\.profileEdit?.photoFile), user: userId)
     }
 
     // MARK: - Network
 
     private func startMonitoring() {
+        #if DEBUG
+        if OfflineLaunch.isEnabled {
+            isOnline = false
+            return
+        }
+        #endif
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
@@ -793,6 +1074,29 @@ struct GroupCache {
 
     func save(_ plans: PlansSnapshot, groupId: Int) {
         store.set(plans, user: userId, key: PlansSnapshot.key(groupId: groupId))
+    }
+
+    /// Brings the saved copies up to a change of the group the server has confirmed, so it
+    /// still shows if the next read fails.
+    func record(_ write: PendingWrite) {
+        guard let groupId = write.groupId, write.changes.isEmpty else { return }
+        if var saved = groups {
+            saved.groups = write.isLeave
+                ? saved.groups.filter { $0.id != groupId }
+                : saved.groups.map(write.applied(to:))
+            store.set(saved, user: userId, key: GroupsSnapshot.key)
+        }
+        if write.isLeave {
+            remove(groupId: groupId)
+        } else if var snapshot = snapshot(groupId: groupId), let group = snapshot.group {
+            snapshot.group = write.applied(to: group)
+            save(snapshot, groupId: groupId)
+        }
+    }
+
+    /// `groupId` as this device last read it, for a write whose group is not on screen.
+    func group(_ groupId: Int) -> Group? {
+        groups?.groups.first { $0.id == groupId } ?? snapshot(groupId: groupId)?.group
     }
 
     var groups: GroupsSnapshot? {

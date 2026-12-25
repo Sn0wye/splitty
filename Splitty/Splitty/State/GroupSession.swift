@@ -38,7 +38,8 @@ enum RowSyncState: Equatable {
 /// One group's observable state and work, independent of a screen's lifetime.
 @MainActor
 final class GroupSession: ObservableObject {
-    @Published private(set) var group: GroupDetail?
+    /// The group as the server last described it.
+    @Published private var serverGroup: GroupDetail?
     @Published private(set) var expenses: [Expense] = []
     @Published private(set) var groupedExpenses: [GroupedExpense] = []
     @Published private(set) var isLoading = false
@@ -50,6 +51,9 @@ final class GroupSession: ObservableObject {
     /// the timeline's place, which is the right shape for a load that failed and the wrong one for
     /// an action that did.
     @Published private(set) var actionErrorMessage: String?
+
+    /// The group with the changes to it this device has not sent yet.
+    var group: GroupDetail? { serverGroup.map { outbox?.shown($0) ?? $0 } }
 
     /// True while the balance worker still owes this group a recomputation, so the header
     /// number is known to predate the last write.
@@ -152,7 +156,7 @@ final class GroupSession: ObservableObject {
         outbox: Outbox? = nil
     ) {
         self.groupId = groupId
-        self.group = seed
+        self.serverGroup = seed
         self.dataSource = dataSource
         self.cache = cache
         self.outbox = outbox
@@ -164,7 +168,7 @@ final class GroupSession: ObservableObject {
         }
         if let snapshot = cache?.snapshot(groupId: groupId) { restore(snapshot) }
         // A group whose rows were never read still has its entry in the saved groups list.
-        if group == nil { group = cache?.groups?.groups.first { $0.id == groupId } }
+        if serverGroup == nil { serverGroup = cache?.groups?.groups.first { $0.id == groupId } }
         if let outbox {
             restoreQueuedWrites(from: outbox)
             outbox.objectWillChange
@@ -503,7 +507,7 @@ final class GroupSession: ObservableObject {
             if !hasLoadedExpenses { hasLoadedExpenses = true }
         }
 
-        let displayedNetCents = group?.netBalanceCents
+        let displayedNetCents = serverGroup?.netBalanceCents
         // These requests began together. Even a settled summary may have raced ahead
         // of the group read, so finish a write with a group read after the summary.
         if let summary {
@@ -522,7 +526,7 @@ final class GroupSession: ObservableObject {
             } else if !balancesPending {
                 pendingNetAdjustmentCents = 0
             }
-            group = loadedGroup
+            serverGroup = loadedGroup
         }
 
         return generation
@@ -551,7 +555,7 @@ final class GroupSession: ObservableObject {
     /// Shows the copy this device kept, before any read. The seed from the groups list is
     /// newer than the copy's group, so it wins.
     private func restore(_ snapshot: GroupSnapshot) {
-        if group == nil { group = snapshot.group }
+        if serverGroup == nil { serverGroup = snapshot.group }
         latestSummary = snapshot.summary
         publishExpenses(snapshot.expenses)
         hasLoadedExpenses = true
@@ -561,7 +565,7 @@ final class GroupSession: ObservableObject {
     /// Shows every write the outbox still holds for this group, as it was shown when it was
     /// made: a session opened later, or after a relaunch, picks up where the last one was.
     private func restoreQueuedWrites(from outbox: Outbox) {
-        queuedWriteIds = Set(outbox.writes(for: groupId).map(\.id))
+        queuedWriteIds = Set(outbox.writes(for: groupId).filter { !$0.changes.isEmpty }.map(\.id))
         if !queuedWriteIds.isEmpty { publishRows() }
     }
 
@@ -589,6 +593,15 @@ final class GroupSession: ObservableObject {
 
     private func handle(_ event: OutboxEvent) {
         let write = event.write
+        // The group's name, currency or members. `group` shows it from the outbox until it is
+        // confirmed, and from here on until a read returns it.
+        if write.changes.isEmpty {
+            if case .confirmed = event {
+                serverGroup = serverGroup.map(write.applied(to:))
+                beginRefresh()
+            }
+            return
+        }
         if case .changed = event {
             if queuedWriteIds.contains(write.id) { publishRows() }
             return
@@ -601,7 +614,7 @@ final class GroupSession: ObservableObject {
             // The server has it now but its figures may not yet: hold the estimate the
             // way a payment made online is held, until the next settled read.
             if let me = outbox?.userId, let mine = write.nets[me], mine != 0 {
-                group?.netBalanceCents += mine
+                serverGroup?.netBalanceCents += mine
                 pendingNetAdjustmentCents += mine
             }
             needsPostWriteSettlement = true
@@ -610,7 +623,7 @@ final class GroupSession: ObservableObject {
         case .dropped:
             switch write.problem {
             // A delete wins: the row is not coming back, whatever is done with the edit.
-            case .deletedElsewhere: hideDeleted([write.row.id])
+            case .deletedElsewhere: hideDeleted(Set(write.changes.map(\.id)))
             case .conflict(let theirs): replaceServerRow(theirs)
             default: break
             }
@@ -636,6 +649,8 @@ final class GroupSession: ObservableObject {
         case .deleteExpense, .deleteSettlement, .deleteFollowing:
             let left = Set(RecurringProjection.applying(write, to: serverRows).map(\.id))
             hideDeleted(Set(serverRows.map(\.id)).subtracting(left).union(write.changes.map(\.id)))
+        case .editGroup, .leaveGroup, .removeMember, .editProfile:
+            break
         }
     }
 
@@ -717,8 +732,8 @@ final class GroupSession: ObservableObject {
     }
 
     private func publishPerformanceScenario() {
-        if group == nil {
-            group = PerformanceScenarios.groups.first { $0.id == groupId }
+        if serverGroup == nil {
+            serverGroup = PerformanceScenarios.groups.first { $0.id == groupId }
                 ?? PerformanceScenarios.groups[0]
         }
         publishExpenses(PerformanceScenarios.timeline)
@@ -767,7 +782,7 @@ final class GroupSession: ObservableObject {
 
                 pendingNetAdjustmentCents = 0
                 needsPostWriteSettlement = false
-                group = refreshedGroup
+                serverGroup = refreshedGroup
                 balancesPending = false
                 return
             } catch {
@@ -860,7 +875,7 @@ final class GroupSession: ObservableObject {
         let netChange = payer.userId == currentUserId ? amountCents
             : payee.userId == currentUserId ? -amountCents : 0
         pendingNetAdjustmentCents += netChange
-        group?.netBalanceCents += netChange
+        serverGroup?.netBalanceCents += netChange
         balancesPending = true
     }
 

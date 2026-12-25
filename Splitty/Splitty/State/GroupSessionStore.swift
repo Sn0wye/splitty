@@ -30,10 +30,21 @@ final class GroupSessionStore: ObservableObject {
         self.dataSource = dataSource
         self.outbox = outbox
         // The groups list and its banner read the outbox's network state through the store.
-        outboxChanges = outbox?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        outbox?.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &outboxSubscriptions)
+        outbox?.events
+            .sink { [weak self] in self?.handle($0) }
+            .store(in: &outboxSubscriptions)
     }
 
-    private var outboxChanges: AnyCancellable?
+    private var outboxSubscriptions: Set<AnyCancellable> = []
+
+    /// Leaving is done once the server says so: only then is what this device kept for the
+    /// group deleted.
+    private func handle(_ event: OutboxEvent) {
+        if case .confirmed(let write, _) = event, write.isLeave, let groupId = write.groupId { remove(groupId) }
+    }
 
     private static func currentGroupKey(userId: Int) -> String { "currentGroupId.\(userId)" }
 
@@ -96,11 +107,11 @@ final class GroupSessionStore: ObservableObject {
         return session
     }
 
-    /// The group is gone for this member: left, removed, or no longer readable. What this
-    /// device kept for it goes too, unsent writes included, since the server would refuse them.
+    /// The group is gone for this member: left, removed, or no longer readable. The copy on
+    /// this device goes too, unless there are unsent writes to it: those are the member's to
+    /// send or discard (Unsent changes), and are shown from that copy.
     func remove(_ groupId: Int) {
-        outbox?.cache?.remove(groupId: groupId)
-        outbox?.dropWrites(groupId: groupId)
+        if outbox?.writes(for: groupId).isEmpty != false { outbox?.cache?.remove(groupId: groupId) }
         observations.removeValue(forKey: groupId)
         sessions.removeValue(forKey: groupId)?.discard()
         recentGroupIds.removeAll { $0 == groupId }

@@ -119,7 +119,7 @@ struct InviteView: View {
         } catch is CancellationError {
             state = .failed(LoadFailure(message: L10n.Invite.interrupted))
         } catch {
-            state = .failed(LoadFailure(error))
+            state = .failed(LoadFailure(error, needsConnection: L10n.NeedsConnection.createInvite))
         }
     }
 }

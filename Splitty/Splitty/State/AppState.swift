@@ -107,9 +107,11 @@ final class AppState: ObservableObject {
         showGroupList()
     }
 
+    /// The member left the group, or found out it is gone. While a leave is still waiting to
+    /// be sent, the outbox is what hides the group, so a refusal brings it back.
     func exitGroup(_ id: Int, message: String? = nil) {
         groupNotice = message
-        exitedGroupId = id
+        exitedGroupId = groupSessions.outbox?.isLeaving(id) == true ? nil : id
         groupSessions.remove(id)
         showGroupList()
     }
@@ -122,7 +124,7 @@ final class AppState: ObservableObject {
             return .resolve(groups: [group], currentGroupId: currentGroupId)
         }
         let saved = groupSessions.outbox?.cache?.groups?.groups ?? []
-        let groups: [Group]
+        var groups: [Group]
         if groupSessions.outbox?.isOnline == false, !saved.isEmpty {
             groups = saved
         } else {
@@ -132,6 +134,7 @@ final class AppState: ObservableObject {
                 groups = saved
             }
         }
+        groups = groupSessions.outbox?.shown(groups) ?? groups
         return .resolve(groups: groups, currentGroupId: currentGroupId)
     }
 }

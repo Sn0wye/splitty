@@ -64,6 +64,13 @@ final class AvatarImageCache {
         return image
     }
 
+    /// Keeps the image this device just uploaded as the one at `url`, so the face does not
+    /// blank out while it is read back.
+    func keep(_ data: Data, for url: URL) {
+        guard let image = Self.decodedForDisplay(data) else { return }
+        memory.setObject(image, forKey: url as NSURL)
+    }
+
     /// The largest face the app draws, in pixels: the 112pt profile avatar at 3x.
     nonisolated static let maxPixelSize = 336
 

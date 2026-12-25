@@ -125,6 +125,7 @@ struct GroupView: View {
                     group: group,
                     expenses: session.expenses,
                     currentUserId: currentUserId,
+                    outbox: session.outbox,
                     onGroupSaved: {
                         session.beginRefresh()
                     },
@@ -147,7 +148,7 @@ struct GroupView: View {
             }
         }
         .sheet(isPresented: $showingPendingChanges) {
-            PendingChangesSheet(session: session)
+            if let outbox = session.outbox { PendingChangesSheet(session: session, outbox: outbox) }
         }
         .sheet(isPresented: $showingBalancesSheet) {
             if session.group != nil, let currentUserId {
@@ -498,7 +499,14 @@ struct GroupView: View {
     /// Offline, an old copy, or writes not sent yet. Opens the unsent writes when there are any.
     @ViewBuilder
     private var syncStatus: some View {
-        let writes = session.unsentWrites
+        let unsent = session.unsentWrites
+        let refused = unsent.filter { $0.membershipRefusal != nil }
+        ForEach(refused) { write in
+            RefusedMembershipNotice(write: write) { showingPendingChanges = true }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
+        }
+        let writes = unsent.filter { $0.membershipRefusal == nil }
         SyncStatusBanner(
             isOffline: session.isOffline,
             savedAt: session.savedAt,

@@ -17,12 +17,16 @@ final class LocalStore: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.splitty.local-store")
     private var db: OpaquePointer?
+    /// Holds the photos waiting to be uploaded, one folder per user.
+    private let photos: URL
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
     /// `url` nil opens an in-memory database, which is what tests use.
     init(url: URL?) {
         let path = url?.path ?? ":memory:"
+        photos = (url?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            .appendingPathComponent("photos", isDirectory: true)
         if let url {
             try? FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
@@ -140,11 +144,52 @@ final class LocalStore: @unchecked Sendable {
 
     func encode<T: Encodable>(_ value: T) -> Data? { try? encoder.encode(value) }
 
+    // MARK: - Photos waiting to be uploaded
+
+    /// Files rather than values, so the photo can be shown like any other by its URL. Only
+    /// the name is kept in a write: the folder's own path changes with an app update.
+    func photoURL(_ file: String, user: Int) -> URL {
+        photoFolder(user).appendingPathComponent(file)
+    }
+
+    /// Nil when it cannot be written. The folder is not backed up, like the store beside it.
+    func savePhoto(_ data: Data, user: Int) -> String? {
+        let file = "\(UUID().uuidString).jpg"
+        return queue.sync {
+            do {
+                try FileManager.default.createDirectory(at: photoFolder(user), withIntermediateDirectories: true)
+                try data.write(to: photoURL(file, user: user), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                return file
+            } catch {
+                return nil
+            }
+        }
+    }
+
+    func photo(_ file: String, user: Int) -> Data? {
+        queue.sync { try? Data(contentsOf: photoURL(file, user: user)) }
+    }
+
+    /// Deletes every photo of `user` not in `files`.
+    func keepPhotos(_ files: [String], user: Int) {
+        queue.sync {
+            let saved = (try? FileManager.default.contentsOfDirectory(atPath: photoFolder(user).path)) ?? []
+            for file in saved where !files.contains(file) {
+                try? FileManager.default.removeItem(at: photoURL(file, user: user))
+            }
+        }
+    }
+
+    private func photoFolder(_ user: Int) -> URL {
+        photos.appendingPathComponent(String(user), isDirectory: true)
+    }
+
     // MARK: - Removal
 
     /// Everything kept for `user`: what signing out or deleting the account leaves behind.
     func removeAll(user: Int) {
         queue.sync {
+            try? FileManager.default.removeItem(at: photoFolder(user))
             for table in ["value", "pending_write"] {
                 let statement = prepare("DELETE FROM \(table) WHERE user_id = ?")
                 sqlite3_bind_int64(statement, 1, Int64(user))

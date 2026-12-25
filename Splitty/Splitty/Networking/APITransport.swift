@@ -28,6 +28,9 @@ struct APITransport: Sendable {
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        #if DEBUG
+        if OfflineLaunch.isEnabled { throw APIError.networkError(URLError(.notConnectedToInternet)) }
+        #endif
         do {
             let (data, response) = try await session.data(for: request)
 

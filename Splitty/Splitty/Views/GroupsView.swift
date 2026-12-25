@@ -20,6 +20,7 @@ struct GroupsView: View {
     @State private var showingJoinSheet = false
     @State private var isTitleCollapsed = false
     @State private var showsOtherCurrencies = false
+    @State private var showingUnsentChanges = false
 
     /// Roughly the height of the in-list title, as on a group's screen.
     private let titleCollapseOffset: CGFloat = 52
@@ -38,11 +39,7 @@ struct GroupsView: View {
                             .padding(.horizontal, 20)
                     }
 
-                    SyncStatusBanner(
-                        isOffline: appState.groupSessions.outbox.map { !$0.isOnline } ?? false,
-                        savedAt: viewModel.savedAt
-                    )
-                    .padding(.horizontal, 20)
+                    syncStatus
 
                     if let failure = viewModel.failure, viewModel.groups.isEmpty {
                         LoadFailureView(failure: failure, title: L10n.Groups.loadFailed) {
@@ -142,6 +139,15 @@ struct GroupsView: View {
                     Task { await reloadGroups() }
                 }
             }
+            .sheet(isPresented: $showingUnsentChanges) {
+                if let outbox = appState.groupSessions.outbox {
+                    PendingChangesSheet(outbox: outbox) { id in
+                        viewModel.group(id) ?? outbox.cache?.group(id)
+                    } report: { write, groupId in
+                        appState.groupSessions.report(write, groupId: groupId)
+                    }
+                }
+            }
             .sheet(isPresented: $showingCreateSheet) {
                 GroupFormSheet(isReview: isReview) { groupId in
                     Task {
@@ -161,7 +167,29 @@ struct GroupsView: View {
         }
     }
 
+    /// Offline, an old copy, or anything not sent yet, wherever it was made: a group that is
+    /// hidden while a leave waits has no screen of its own, and neither has the profile.
+    @ViewBuilder
+    private var syncStatus: some View {
+        let outbox = appState.groupSessions.outbox
+        let unsent = outbox?.writes ?? []
+        ForEach(unsent.filter { $0.isLeave && $0.problem != nil }) { write in
+            RefusedMembershipNotice(write: write) { showingUnsentChanges = true }
+                .padding(.horizontal, 20)
+        }
+        let others = unsent.filter { !($0.isLeave && $0.problem != nil) }
+        SyncStatusBanner(
+            isOffline: outbox.map { !$0.isOnline } ?? false,
+            savedAt: viewModel.savedAt,
+            waitingCount: others.filter { $0.problem == nil }.count,
+            attentionCount: others.filter { $0.problem != nil }.count,
+            onOpen: { showingUnsentChanges = true }
+        )
+        .padding(.horizontal, 20)
+    }
+
     private func reloadGroups() async {
+        viewModel.follow(appState.groupSessions.outbox)
         await viewModel.loadGroups(
             recentlyOpened: appState.groupSessions.recentlyOpenedGroupIds,
             cache: appState.groupSessions.outbox?.cache

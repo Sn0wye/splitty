@@ -32,6 +32,48 @@ struct FollowingRow: Codable, Equatable {
     var row: Expense?
 }
 
+/// A group's name, description or currency. In a write, a nil field is left unchanged; in
+/// the values a write was made on, only the description can be missing.
+struct GroupEdit: Codable, Equatable {
+    var name: String? = nil
+    var description: String? = nil
+    var currency: Currency? = nil
+
+    var isEmpty: Bool { self == GroupEdit() }
+
+    /// This edit with whatever `base` already says left out.
+    func changes(against base: GroupEdit) -> GroupEdit {
+        GroupEdit(
+            name: name == base.name ? nil : name,
+            description: (description ?? "") == (base.description ?? "") ? nil : description,
+            currency: currency == base.currency ? nil : currency
+        )
+    }
+
+    /// This edit with everything `later` changes on top.
+    func adding(_ later: GroupEdit) -> GroupEdit {
+        GroupEdit(name: later.name ?? name, description: later.description ?? description,
+                  currency: later.currency ?? currency)
+    }
+}
+
+/// The member's own name and photo. A nil field is left unchanged.
+struct ProfileEdit: Codable, Equatable {
+    enum Photo: Codable, Equatable {
+        /// The prepared image's file name in the user's photo folder (`LocalStore.photoURL`).
+        case set(file: String)
+        case remove
+    }
+
+    var name: String? = nil
+    var photo: Photo? = nil
+
+    var photoFile: String? {
+        if case .set(let file) = photo { return file }
+        return nil
+    }
+}
+
 /// A write made on this device that the server has not confirmed yet (ADR 0008).
 ///
 /// `id` is also what makes a resend safe: it is the `clientId` of a create or a settlement
@@ -41,7 +83,8 @@ struct FollowingRow: Codable, Equatable {
 /// new properties optional: `LocalStore` drops a write it cannot decode.
 struct PendingWrite: Codable, Identifiable, Equatable {
     let id: UUID
-    let groupId: Int
+    /// Nil for a change to the member's own profile, which belongs to no group.
+    let groupId: Int?
     var action: Action
     /// Set when the server refused the write in a way only the member can resolve. A write
     /// with a problem is not sent again until it is resolved.
@@ -68,6 +111,12 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         case editFollowing(ExpenseUpdateRequest, base: Expense, row: Expense, later: [FollowingRow])
         /// A "this and following" delete, which also stops the recurring expense.
         case deleteFollowing(base: Expense, later: [Expense])
+        /// `base` is the group's name, description and currency as the member saw them.
+        case editGroup(GroupEdit, base: GroupEdit)
+        /// The signed-in member leaves the group. `name` is the group's, for the notices.
+        case leaveGroup(name: String)
+        case removeMember(GroupMember)
+        case editProfile(ProfileEdit)
     }
 
     enum Problem: Codable, Equatable {
@@ -81,6 +130,8 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         case currencyChanged
         /// Refused for a reason the member cannot fix here, in the server's words.
         case refused(message: String)
+        /// The member leaving or being removed has a balance in the group.
+        case outstandingBalance
     }
 
     /// One row a write changes: as it was, nil when the write adds it, and as the timeline
@@ -103,15 +154,19 @@ struct PendingWrite: Codable, Identifiable, Equatable {
             [RowChange(before: base, after: row)] + later.map { RowChange(before: $0.base, after: $0.row) }
         case .deleteFollowing(let base, let later):
             ([base] + later).map { RowChange(before: $0, after: nil) }
+        case .editGroup, .leaveGroup, .removeMember, .editProfile:
+            []
         }
     }
 
     /// The row the write was made on: what the timeline shows for it, or the one it removes.
-    var row: Expense {
+    /// Nil for a write that is not about an expense or a payment.
+    var row: Expense? {
         switch action {
         case .createExpense(_, let row), .editExpense(_, _, let row), .settle(_, let row),
              .editSettlement(_, _, let row), .editFollowing(_, _, let row, _): row
         case .deleteExpense(let base), .deleteSettlement(let base), .deleteFollowing(let base, _): base
+        case .editGroup, .leaveGroup, .removeMember, .editProfile: nil
         }
     }
 
@@ -120,7 +175,57 @@ struct PendingWrite: Codable, Identifiable, Equatable {
     var isDelete: Bool {
         switch action {
         case .deleteExpense, .deleteSettlement, .deleteFollowing: true
-        case .createExpense, .editExpense, .settle, .editSettlement, .editFollowing: false
+        default: false
+        }
+    }
+
+    /// Leaving a group, or removing someone from it.
+    var isMembership: Bool {
+        switch action {
+        case .leaveGroup, .removeMember: true
+        default: false
+        }
+    }
+
+    var isLeave: Bool { if case .leaveGroup = action { true } else { false } }
+
+    var profileEdit: ProfileEdit? { if case .editProfile(let edit) = action { edit } else { nil } }
+
+    /// Whether this changes the group's currency.
+    var relabels: Bool { if case .editGroup(let edit, _) = action { edit.currency != nil } else { false } }
+
+    /// The group currency the amounts were written in, which the server checks. Nil when the
+    /// write has no amounts, or does not say.
+    var currency: Currency? {
+        get {
+            switch action {
+            case .createExpense(let request, _): request.currency
+            case .editExpense(let request, _, _), .editFollowing(let request, _, _, _): request.currency
+            case .settle(let draft, _): draft.currency
+            case .editSettlement(let request, _, _): request.currency
+            default: nil
+            }
+        }
+        set {
+            switch action {
+            case .createExpense(var request, let row):
+                request.currency = newValue
+                action = .createExpense(request, row: row)
+            case .editExpense(var request, let base, let row):
+                request.currency = newValue
+                action = .editExpense(request, base: base, row: row)
+            case .editFollowing(var request, let base, let row, let later):
+                request.currency = newValue
+                action = .editFollowing(request, base: base, row: row, later: later)
+            case .settle(var draft, let row):
+                draft.currency = newValue
+                action = .settle(draft, row: row)
+            case .editSettlement(var request, let base, let row):
+                request.currency = newValue
+                action = .editSettlement(request, base: base, row: row)
+            default:
+                break
+            }
         }
     }
 
@@ -138,6 +243,42 @@ struct PendingWrite: Codable, Identifiable, Equatable {
             if let before = change.id == newer?.id ? newer : change.before {
                 nets = LedgerMath.adding(nets, LedgerMath.nets(of: before).mapValues { -$0 })
             }
+        }
+    }
+}
+
+// MARK: - Groups and the profile as a write leaves them
+
+extension PendingWrite {
+    /// `group` as this write leaves it. Leaving is not shown here: the group is hidden whole
+    /// (`Outbox.isLeaving`).
+    func applied(to group: Group) -> Group {
+        guard group.id == groupId else { return group }
+        switch action {
+        case .editGroup(let edit, _):
+            return Group(
+                id: group.id,
+                name: edit.name ?? group.name,
+                description: edit.description ?? group.description,
+                currency: edit.currency ?? group.currency,
+                netBalanceCents: group.netBalanceCents,
+                createdAt: group.createdAt,
+                members: group.members,
+                lastActivityAt: group.lastActivityAt
+            )
+        case .removeMember(let member):
+            return Group(
+                id: group.id,
+                name: group.name,
+                description: group.description,
+                currency: group.currency,
+                netBalanceCents: group.netBalanceCents,
+                createdAt: group.createdAt,
+                members: group.members.filter { $0.userId != member.userId },
+                lastActivityAt: group.lastActivityAt
+            )
+        default:
+            return group
         }
     }
 }
@@ -338,6 +479,8 @@ extension PendingWrite {
             rebuilt.action = .editFollowing(request, base: base, row: edited.row, later: edited.later)
         case .deleteFollowing(let base, let later):
             rebuilt.action = .deleteFollowing(base: rows[base.id] ?? base, later: later.map { rows[$0.id] ?? $0 })
+        case .editGroup, .leaveGroup, .removeMember, .editProfile:
+            break
         }
         return rebuilt
     }
@@ -345,7 +488,7 @@ extension PendingWrite {
     /// This write, made on a row that existed only on this device, for the row the server
     /// stored for it.
     func retargeted(from localId: Int, to stored: Expense) -> PendingWrite {
-        guard row.id == localId else { return self }
+        guard row?.id == localId else { return self }
         var retargeted = self
         switch action {
         case .editExpense(let request, _, let row):
@@ -356,7 +499,7 @@ extension PendingWrite {
             retargeted.action = .deleteExpense(base: stored)
         case .deleteSettlement:
             retargeted.action = .deleteSettlement(base: stored)
-        case .createExpense, .settle, .editFollowing, .deleteFollowing:
+        default:
             return self
         }
         return retargeted.rebuilt(on: [stored.id: stored])
@@ -393,6 +536,8 @@ extension PendingWrite {
             })
         case .deleteFollowing(let base, let later):
             counted.action = .deleteFollowing(base: raised(base), later: later.map(raised))
+        case .editGroup, .leaveGroup, .removeMember, .editProfile:
+            break
         }
         return counted
     }
