@@ -79,6 +79,48 @@ public sealed class OAuthSignInTests
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
+    /// Google supplies both, so the person signing up could not fix either. The name counts
+    /// code points, like its column, and is not cut inside one.
+    [Fact]
+    public async Task Sign_up_shortens_a_name_too_long()
+    {
+        var name = string.Concat(Enumerable.Repeat("😀", 256));
+
+        Assert.Equal(name[..^2], (await SignUpAsync(name)).GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Sign_up_drops_a_character_that_cannot_be_stored()
+    {
+        Assert.Equal("Ada", (await SignUpAsync("A\0da")).GetProperty("name").GetString());
+    }
+
+    [Theory]
+    [InlineData(255, true)]
+    [InlineData(256, false)]
+    public async Task Sign_up_keeps_only_a_picture_that_fits(int length, bool kept)
+    {
+        var picture = "https://lh3.googleusercontent.com/".PadRight(length, 'a');
+
+        var avatar = (await SignUpAsync("Ada", picture)).GetProperty("avatarUrl").GetString();
+
+        if (kept) Assert.Equal(picture, avatar);
+        else Assert.StartsWith("https://api.dicebear.com/", avatar);
+    }
+
+    /// The profile of someone who signs up with what Google sent, and signs in once more.
+    private async Task<JsonElement> SignUpAsync(string name, string picture = "")
+    {
+        var client = ApiClient.Create(_factory);
+        var (email, subject) = (Email(), Guid.NewGuid().ToString("N"));
+
+        var user = await client.SignInAsync(email, name, subject, picture);
+        Assert.Equal(user.Id, (await client.SignInAsync(email, name, subject, picture)).Id);
+
+        var signedIn = ApiClient.Create(_factory, user.Token);
+        return await signedIn.ReadJsonAsync(await signedIn.GetProfileAsync());
+    }
+
     private static string Email() => $"{Guid.NewGuid():N}@splitty.test";
 
     private async Task<int> CountAccountsAsync(int userId)

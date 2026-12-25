@@ -10,7 +10,8 @@ public class ErrorResponse
 
     /// <summary>
     /// The request's id, also sent as the <c>X-Trace-Id</c> header on every response. Quote it to
-    /// find the request's log events in Seq. Set on responses from the exception middleware.
+    /// find the request's log events in Seq. Set on responses from the exception middleware and
+    /// from model validation.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TraceId { get; set; }
@@ -35,6 +36,13 @@ public class ErrorResponse
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public decimal? Cap { get; set; }
+
+    /// <summary>
+    /// The messages for each field, when the request itself was not valid. <see cref="Message"/>
+    /// says the same in one text. Omitted otherwise.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IDictionary<string, string[]>? Errors { get; set; }
 }
 
 /// <summary>

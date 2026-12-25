@@ -109,7 +109,9 @@ orders by it, then by the groups opened this launch, then by `CreatedAt`.
 read: group name 100, group description 500, expense description 500, time zone 64, user name
 255 (a profile edit allows 60). They count Unicode code points, as Postgres does, not UTF-16
 units. Longer text is refused with a `400` and never cut, because the client retries a `500`
-and would hold up the offline writes queued after it.
+and would hold up the offline writes queued after it. Text with U+0000, which Postgres cannot
+hold, is refused the same way. Sign-up is the exception: nobody signing up can change what
+Google sent, so the name is cut to fit and a picture URL over 255 is dropped.
 
 **Settlements are mutated through `/group/{groupId}/settlements/{expenseId}`**, never through
 the expense routes, even though a settlement is an `Expense` row. The expense `PUT`/`DELETE`
@@ -639,6 +641,9 @@ apart: leaving or removing a member answers 409 with `outstanding_balance` or
 settlement over the cap answers 400 `settlement_exceeds_cap` with the cap in `cap`. Services
 raise the coded refusals as `RefusalException`, which the middleware maps. Branch on the code,
 never on `message`, which is English prose. Every other error omits the key.
+
+A request model validation refuses (`InvalidRequest`) is an `ErrorResponse` too, with the
+messages for each field in `errors`, which older app versions read.
 
 Every response carries an `X-Trace-Id` header, the request's `TraceIdentifier`. Errors from
 the middleware also put it in `ErrorResponse.traceId`. It is the `RequestId` property on that

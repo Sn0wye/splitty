@@ -29,7 +29,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             // free for a new sign-up. A deactivated user keeps theirs, so linking finds them.
             entity.HasIndex(u => u.Email).IsUnique().HasFilter("\"DeletedAt\" IS NULL");
             entity.Property(u => u.TokenVersion).IsRequired().HasDefaultValue(0);
-            entity.Property(u => u.AvatarUrl).HasMaxLength(255);
+            entity.Property(u => u.AvatarUrl).HasMaxLength(Domain.Entities.TextLimits.AvatarUrl);
             entity.Property(u => u.CreatedAt).IsRequired();
             entity.Property(u => u.UpdatedAt).IsRequired();
         });

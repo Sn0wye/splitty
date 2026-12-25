@@ -246,6 +246,13 @@ public class ExpenseService(
         }
 
         EnsureNotPaymentCategory(dto.Category);
+
+        // The same words as CreateExpenseRequest, which refuses a blank one there.
+        if (dto.Description is not null && string.IsNullOrWhiteSpace(dto.Description))
+        {
+            throw new ArgumentException("Description is required");
+        }
+
         TextLength.Ensure(dto.Description, TextLimits.ExpenseDescription, "Description");
         await ClientWrites.EnsureCurrencyAsync(readModel, expense.GroupId, dto.Currency);
 
