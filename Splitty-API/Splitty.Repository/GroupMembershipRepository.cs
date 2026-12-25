@@ -13,11 +13,12 @@ public class GroupMembershipRepository(ApplicationDbContext context): IGroupMemb
             .FirstOrDefaultAsync(gm => gm.UserId == userId && gm.GroupId == groupId);
     }
 
-    public async Task DeleteAsync(GroupMembership groupMembership)
-    {
-        context.GroupMembership.Remove(groupMembership);
-        await context.SaveChangesAsync();
-    }
+    // Deleted in the database: when another removal of the member got there first there is
+    // nothing to delete, which is an answer and not a failed save.
+    public async Task<bool> DeleteAsync(GroupMembership groupMembership) =>
+        await context.GroupMembership
+            .Where(gm => gm.Id == groupMembership.Id)
+            .ExecuteDeleteAsync() > 0;
 
     /// Live members only: a tombstone's row carries a balance, not a member, so a group
     /// left with nothing else counts as empty.
