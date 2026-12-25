@@ -8,6 +8,14 @@ struct ExpenseCategoryPickerView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 20) {
+                if ExpenseCategoryHeading.allCases.allSatisfy({ matchingCategories(in: $0).isEmpty }) {
+                    EmptyStateView(
+                        symbol: "magnifyingglass",
+                        title: L10n.Group.noResults,
+                        detail: L10n.Category.noResultsDetail(searchText)
+                    ) {}
+                    .accessibilityElement(children: .combine)
+                }
                 ForEach(ExpenseCategoryHeading.allCases) { heading in
                     let categories = matchingCategories(in: heading)
                     if !categories.isEmpty {
