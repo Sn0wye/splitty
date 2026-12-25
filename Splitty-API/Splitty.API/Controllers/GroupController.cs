@@ -37,7 +37,7 @@ public class GroupController(
         if (userId is null) return Unauthorized();
 
         var createdGroup = await groupService.CreateAsync(
-            int.Parse(userId), request.Name, request.Description, request.Currency ?? Currency.USD);
+            int.Parse(userId), request.Name, request.Description, request.Currency ?? Currency.USD, request.ClientId);
 
         return Ok(createdGroup);
     }

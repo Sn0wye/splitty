@@ -10,7 +10,8 @@ public interface IRecurringExpenseService
     /// Adds every expense the group's recurring expenses came due for since they last added
     /// one, saves once, and requests a recomputation if anything was added. Returns whether
     /// anything was. Runs only on the routes ADR 0006 lists: two triggers on one screen
-    /// would add the same expense twice.
+    /// would race to add the same expense. One that loses such a race, or crosses an edit or a
+    /// delete, reads again and adds only what is still due.
     /// </summary>
     Task<bool> CatchUpAsync(int groupId);
 

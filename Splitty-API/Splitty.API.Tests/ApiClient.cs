@@ -74,6 +74,9 @@ public sealed class ApiClient
         return body.GetProperty("id").GetInt32();
     }
 
+    public Task<HttpResponseMessage> CreateGroupAsync(object body) =>
+        _http.PostAsJsonAsync("/group", body);
+
     public async Task<string> CreateInviteAsync(int groupId, int? maxUses = null)
     {
         var response = await _http.PostAsJsonAsync($"/group/{groupId}/invites", new { maxUses });

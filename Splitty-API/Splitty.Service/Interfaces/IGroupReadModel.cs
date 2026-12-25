@@ -22,4 +22,7 @@ public interface IGroupReadModel
 
     /// The id and type of the row created in the group under a client id, or null.
     Task<(int Id, ExpenseType Type)?> FindByClientIdAsync(int groupId, Guid clientId);
+
+    /// The id of the group a member created under a client id, or null.
+    Task<int?> FindGroupByClientIdAsync(int creatorId, Guid clientId);
 }

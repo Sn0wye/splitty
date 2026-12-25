@@ -8,8 +8,9 @@ namespace Splitty.Background;
 
 /// <summary>
 /// Drains the group ledger's queue, handing each request to the ledger in a fresh scope. The
-/// protocol, including which requests are skipped, lives in the ledger; this loop only keeps
-/// one failed group from stopping the rest and signals every message it read.
+/// protocol, including which requests are skipped and when a failed one is retried, lives in
+/// the ledger; this loop only keeps one failed group from stopping the rest and signals every
+/// message it read.
 /// </summary>
 public class TransactionBackgroundService(
     ChannelReader<LedgerRequest> requests,

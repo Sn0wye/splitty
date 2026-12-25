@@ -22,5 +22,9 @@ public class GroupDTO
     /// </summary>
     public DateTime? LastActivityAt { get; set; }
     
+    /// The id its creator's client gave the group, so a client that never received the answer
+    /// to its create can tell this group is the one it made.
+    public Guid? ClientId { get; set; }
+
     public virtual ICollection<MemberDTO> Members { get; set; } = new List<MemberDTO>();
 }

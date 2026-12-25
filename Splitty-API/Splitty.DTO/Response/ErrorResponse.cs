@@ -63,5 +63,9 @@ public enum ErrorCode
 
     /// A write named a currency the group no longer has (ADR 0007).
     [JsonStringEnumMemberName("currency_changed")]
-    CurrencyChanged
+    CurrencyChanged,
+
+    /// A repeating expense starts further back than a create may (ADR 0008). It needs a new start.
+    [JsonStringEnumMemberName("repeat_starts_too_early")]
+    RepeatStartsTooEarly
 }
