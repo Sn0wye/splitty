@@ -127,6 +127,8 @@ internal static class RecurringExpenses
             throw new ArgumentException("A repeating expense needs a timeZone.");
         }
 
+        TextLength.Ensure(timeZone, TextLimits.TimeZone, "Time zone");
+
         if (!TimeZoneInfo.TryFindSystemTimeZoneById(timeZone, out var zone))
         {
             throw new ArgumentException($"'{timeZone}' is not a known time zone.");

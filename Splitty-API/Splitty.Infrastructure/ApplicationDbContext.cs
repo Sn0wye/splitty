@@ -23,7 +23,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Domain.Entities.User>(entity =>
         {
             entity.HasKey(u => u.Id);
-            entity.Property(u => u.Name).IsRequired().HasMaxLength(255);
+            entity.Property(u => u.Name).IsRequired().HasMaxLength(Domain.Entities.TextLimits.UserName);
             entity.Property(u => u.Email).IsRequired().HasMaxLength(255);
             // Tombstones all store an empty email, and a deleted user's address must be
             // free for a new sign-up. A deactivated user keeps theirs, so linking finds them.
@@ -79,8 +79,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Domain.Entities.Group>(entity =>
         {
             entity.HasKey(g => g.Id);
-            entity.Property(g => g.Name).IsRequired().HasMaxLength(100);
-            entity.Property(g => g.Description).HasMaxLength(500);
+            entity.Property(g => g.Name).IsRequired().HasMaxLength(Domain.Entities.TextLimits.GroupName);
+            entity.Property(g => g.Description).HasMaxLength(Domain.Entities.TextLimits.GroupDescription);
             entity.Property(g => g.CreatedAt).IsRequired();
             entity.Property(g => g.CreatedBy).IsRequired();
             entity.Property(g => g.BalancesPending).IsRequired().HasDefaultValue(false);
@@ -155,7 +155,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         {
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Amount).IsRequired().HasColumnType("decimal(18,2)");
-            entity.Property(e => e.Description).HasMaxLength(500);
+            entity.Property(e => e.Description).HasMaxLength(Domain.Entities.TextLimits.ExpenseDescription);
             entity.Property(e => e.Type).IsRequired().HasDefaultValue(Domain.Entities.ExpenseType.Expense);
 
             // Nullable so a settlement can store no mode; see Expense.SplitMode.
@@ -203,13 +203,13 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         {
             entity.HasKey(r => r.Id);
             entity.Property(r => r.Amount).IsRequired().HasColumnType("decimal(18,2)");
-            entity.Property(r => r.Description).HasMaxLength(500);
+            entity.Property(r => r.Description).HasMaxLength(Domain.Entities.TextLimits.ExpenseDescription);
             entity.Property(r => r.SplitMode).IsRequired();
             // Text, like Expense.Category: see docs/adr/0002-expense-categories-are-a-closed-text-list.md.
             entity.Property(r => r.Category).IsRequired().HasConversion<string>();
             entity.Property(r => r.Frequency).IsRequired().HasConversion<string>();
             entity.Property(r => r.StartDate).IsRequired();
-            entity.Property(r => r.TimeZone).IsRequired().HasMaxLength(64);
+            entity.Property(r => r.TimeZone).IsRequired().HasMaxLength(Domain.Entities.TextLimits.TimeZone);
             entity.Property(r => r.AddedThrough).IsRequired();
             entity.Property(r => r.CreatedAt).IsRequired();
             entity.Property(r => r.UpdatedAt).IsRequired();

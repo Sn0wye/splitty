@@ -16,6 +16,7 @@ public class GroupService(
     public async Task<GroupDTO> CreateAsync(int userId, string name, string? description, Currency currency)
     {
         EnsureListed(currency);
+        EnsureTextFits(name, description);
 
         var group = new Group
         {
@@ -51,6 +52,14 @@ public class GroupService(
     public async Task<GroupDTO> UpdateAsync(int groupId, int userId, string? name, string? description, Currency? currency)
     {
         if (currency is { } listed) EnsureListed(listed);
+
+        // An empty name keeps the stored one; one of only spaces is refused, as on create.
+        if (!string.IsNullOrEmpty(name) && string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException("Group name is required.");
+        }
+
+        EnsureTextFits(name, description);
 
         if (!await IsMemberAsync(groupId, userId))
         {
@@ -113,6 +122,12 @@ public class GroupService(
 
     public Task<bool> IsMemberAsync(int groupId, int userId) =>
         readModel.IsMemberAsync(groupId, userId);
+
+    private static void EnsureTextFits(string? name, string? description)
+    {
+        TextLength.Ensure(name, TextLimits.GroupName, "Group name");
+        TextLength.Ensure(description, TextLimits.GroupDescription, "Group description");
+    }
 
     /// The enum converter also binds bare integers, so a number outside the list reaches here.
     private static void EnsureListed(Currency currency)

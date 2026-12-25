@@ -195,10 +195,7 @@ public class ProfileService(
             throw new ArgumentException("Name cannot be empty.", nameof(name));
         }
 
-        if (trimmed.Length > MaxNameLength)
-        {
-            throw new ArgumentException($"Name cannot exceed {MaxNameLength} characters.", nameof(name));
-        }
+        TextLength.Ensure(trimmed, MaxNameLength, "Name");
 
         // Exact match only, like the client's sentinel: other bracketed names stay legal.
         if (trimmed == User.TombstoneName)

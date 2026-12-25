@@ -105,6 +105,12 @@ update, an omitted or null date leaves the stored date unchanged.
 `Date ?? CreatedAt`, settlements included, and null for a group with no rows. The Groups list
 orders by it, then by the groups opened this launch, then by `CreatedAt`.
 
+**Text limits** are the column lengths in `TextLimits`, which the schema and the services both
+read: group name 100, group description 500, expense description 500, time zone 64, user name
+255 (a profile edit allows 60). They count Unicode code points, as Postgres does, not UTF-16
+units. Longer text is refused with a `400` and never cut, because the client retries a `500`
+and would hold up the offline writes queued after it.
+
 **Settlements are mutated through `/group/{groupId}/settlements/{expenseId}`**, never through
 the expense routes, even though a settlement is an `Expense` row. The expense `PUT`/`DELETE`
 refuse `Payment` rows rather than branching on `Type`. The settlement edit rebuilds both

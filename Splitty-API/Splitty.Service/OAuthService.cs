@@ -53,6 +53,8 @@ public class OAuthService(
             return await ReactivateAsync(byEmail);
         }
 
+        TextLength.Ensure(identity.Name, TextLimits.UserName, "Name");
+
         var user = new User
         {
             Name = identity.Name,
