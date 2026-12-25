@@ -31,6 +31,7 @@ public class GroupReadModel(ApplicationDbContext context, IAvatarResolver avatar
                 Description = g.Description,
                 Currency = g.Currency,
                 CreatedAt = g.CreatedAt,
+                ClientId = g.ClientId,
                 LastActivityAt = context.Expense.Where(e => e.GroupId == g.Id)
                     .Max(e => (DateTime?)(e.Date ?? e.CreatedAt)),
                 NetBalance = g.Balances.Where(b => b.UserId == userId).Sum(b => (decimal?)b.Amount) ?? 0m
@@ -259,6 +260,12 @@ public class GroupReadModel(ApplicationDbContext context, IAvatarResolver avatar
             .SingleOrDefaultAsync();
         return row is null ? null : (row.Id, row.Type);
     }
+
+    public Task<int?> FindGroupByClientIdAsync(int creatorId, Guid clientId) =>
+        context.Group
+            .Where(g => g.CreatedBy == creatorId && g.ClientId == clientId)
+            .Select(g => (int?)g.Id)
+            .SingleOrDefaultAsync();
 
     public async Task<decimal> GetMemberNetAsync(int groupId, int userId) =>
         await context.Balance.Where(b => b.GroupId == groupId && b.UserId == userId)

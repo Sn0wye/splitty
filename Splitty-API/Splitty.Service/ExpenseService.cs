@@ -89,7 +89,13 @@ public class ExpenseService(
         }
 
         await groupLedger.RequestRecomputationAsync(expense.GroupId);
-        
+
+        // One sent late has repeats due already. If this fails, opening the group adds them.
+        if (expense.RecurringExpense is not null)
+        {
+            await recurringExpenseService.CatchUpAsync(expense.GroupId);
+        }
+
         return await readModel.GetExpenseAsync(expense.GroupId, expense.Id, userId);
     }
 
@@ -490,10 +496,15 @@ public class ExpenseService(
         DateOnly NewDay(int n) => RecurringDueDays.DueDay(recurring.StartDate, frequency, fromStart + n);
     }
 
+    /// How many days after its start a repeating expense made offline may still be sent.
+    private const int MaxDaysLate = 30;
+
     /// <summary>
     /// The recurring expense <paramref name="first"/> starts, unsaved. Its start day is the
     /// expense's date, or now, as a day in <paramref name="timeZone"/>, and may not be
-    /// before today there: a mistyped date must not add months of expenses.
+    /// before today there: a mistyped date must not add months of expenses. One with a client
+    /// id may have been made offline and sent late, so it gets <see cref="MaxDaysLate"/>
+    /// (docs/adr/0008-offline-writes.md).
     /// </summary>
     private RecurringExpense StartRecurring(
         Expense first,
@@ -506,9 +517,15 @@ public class ExpenseService(
         var today = LocalCalendar.DayOf(now, zone);
         var start = first.Date is { } date ? LocalCalendar.DayOf(date, zone) : today;
 
-        if (start < today)
+        if (first.ClientId is null && start < today)
         {
-            throw new ArgumentException("A repeating expense cannot start before today.");
+            throw RefusalException.RepeatStartsTooEarly("A repeating expense cannot start before today.");
+        }
+
+        if (start < today.AddDays(-MaxDaysLate))
+        {
+            throw RefusalException.RepeatStartsTooEarly(
+                $"A repeating expense cannot start more than {MaxDaysLate} days before today.");
         }
 
         EnsureEndNotBeforeStart(start, endsOn);

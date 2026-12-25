@@ -130,6 +130,11 @@ wins over any edit**, and an edit of a deleted row is a `404`. All of it lives o
 the save that writes it, never in an outer transaction: see
 `docs/adr/0008-offline-writes.md`.
 
+`Group` has a `ClientId` too, unique per creator, so a group create may be resent the same way.
+A **repeating expense** may not start before today, unless its create carries a `clientId`: then
+it was made offline, may be up to 30 days late, and adds the repeats due since with it. Past
+that it is a `400 repeat_starts_too_early`.
+
 **Settle direction** is either way, recorded by anyone. `POST /settle` takes `fromUserId` and
 `toUserId` and records one member paying another; the caller need not be either. `withUserId`
 alone, the shape older clients send, still means the caller paid. The app offers the two
