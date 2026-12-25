@@ -114,7 +114,11 @@ struct PendingChangesSheet: View {
             ]
         case .deletedElsewhere:
             return [
-                PendingChangeAction(title: L10n.Sync.saveAsNew) { saveAsNew(write, in: group) },
+                PendingChangeAction(title: L10n.Sync.saveAsNew) {
+                    if let row = outbox.saveAsNew(write.id, in: group), let groupId = write.groupId {
+                        report(.expenseCreated(row), groupId)
+                    }
+                },
                 discard
             ]
         case .overCap(let capCents):
@@ -195,46 +199,6 @@ struct PendingChangesSheet: View {
         default:
             return nil
         }
-    }
-
-    /// The edit, recorded as a new row: the one it edited is gone for good, and a delete is
-    /// never undone, so this has its own id. An edit of a repeating expense becomes one plain
-    /// expense, since a repeat may only start today or later.
-    private func saveAsNew(_ write: PendingWrite, in group: Group?) {
-        guard let edited = write.row, let groupId = write.groupId else { return }
-        let currency = group?.currency ?? write.currency ?? .usd
-        let members = group?.members ?? []
-        let clientId = UUID()
-        outbox.discard(write.id)
-
-        if edited.type == .payment {
-            guard let payee = edited.peer, let date = edited.effectiveDate else { return }
-            let cents = Money.cents(from: edited.amount)
-            let draft = SettleDraft(payeeId: payee.id, amountCents: cents, date: date,
-                                    currency: currency, payerId: edited.paidBy)
-            let row = PendingRows.payment(draft, payerId: edited.paidBy, id: outbox.makeLocalId(),
-                                          groupId: groupId, clientId: clientId, members: members)
-            outbox.enqueue(PendingWrite(id: clientId, groupId: groupId, action: .settle(draft, row: row)))
-            report(.paymentRecorded(payerId: edited.paidBy, payeeId: payee.id, amountCents: cents, date: date,
-                                    currentUserId: outbox.userId ?? edited.paidBy, clientId: clientId, queued: true), groupId)
-            return
-        }
-
-        let create = NewExpenseRequest(
-            groupId: groupId,
-            description: edited.description,
-            amountCents: Money.cents(from: edited.amount),
-            paidBy: edited.paidBy,
-            date: edited.effectiveDate,
-            category: edited.category,
-            splitMode: edited.splitMode ?? .custom,
-            splits: ExpenseSplitRequest.all(of: edited),
-            clientId: clientId,
-            currency: currency
-        )
-        let row = PendingRows.expense(from: create, id: outbox.makeLocalId(), clientId: clientId, members: members)
-        outbox.enqueue(PendingWrite(id: clientId, groupId: groupId, action: .createExpense(create, row: row)))
-        report(.expenseCreated(row), groupId)
     }
 }
 
@@ -365,7 +329,7 @@ private struct PendingChangeRow: View {
         switch write.problem {
         case nil: return isHeld ? L10n.Sync.waitsForAbove : L10n.Sync.rowWaiting
         case .conflict: return L10n.Sync.problemConflict
-        case .deletedElsewhere: return L10n.Sync.problemDeleted
+        case .deletedElsewhere: return write.deletedElsewhereNotice
         case .overCap(let cap):
             return cap > 0
                 ? L10n.Sync.problemOverCap(Money.formatted(cents: cap, currency: currency))
@@ -396,6 +360,9 @@ struct RefusedMembershipNotice: View {
 }
 
 extension PendingWrite {
+    /// What to say when another member deleted the row: of a create the server had it already.
+    var deletedElsewhereNotice: String { addsRow ? L10n.Sync.problemDeletedSaved : L10n.Sync.problemDeleted }
+
     /// What to say when this is a leave or a removal the server refused.
     var membershipRefusal: String? {
         switch (action, problem) {

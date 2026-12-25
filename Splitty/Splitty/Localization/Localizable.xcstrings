@@ -12692,6 +12692,35 @@
         }
       }
     },
+    "sync.problem_deleted_saved" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This was saved, but someone deleted it afterwards."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esto se guardó, pero alguien lo eliminó después."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ceci a été enregistré, mais quelqu’un l’a supprimé ensuite."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Isto foi salvo, mas alguém excluiu depois."
+          }
+        }
+      }
+    },
     "sync.problem_nothing_owed" : {
       "extractionState" : "manual",
       "localizations" : {
