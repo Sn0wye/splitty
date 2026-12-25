@@ -70,7 +70,7 @@ public class GroupService(
         await groupRepository.RenameAsync(
             groupId,
             string.IsNullOrEmpty(name) ? null : name,
-            string.IsNullOrEmpty(description) ? null : description,
+            description,
             currency);
 
         return await readModel.GetGroupAsync(groupId, userId)
