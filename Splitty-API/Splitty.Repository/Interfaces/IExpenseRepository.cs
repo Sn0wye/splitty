@@ -13,6 +13,10 @@ public interface IExpenseRepository
     Task<bool> CreateOnceAsync(Expense expense);
     Task<List<Expense>> CreateExpenses(List<Expense> expenses);
     Task<Expense?> GetForUpdateAsync(int id);
+
+    /// Every expense <paramref name="recurringExpenseId"/> added, tracked, with their splits.
+    Task<List<Expense>> GetAddedAsync(int recurringExpenseId);
+
     /// Throws <see cref="ConcurrentEditException"/> when the row's version moved since it was read.
     Task<Expense> UpdateAsync(Expense expense);
 
@@ -21,13 +25,19 @@ public interface IExpenseRepository
 
     /// <summary>
     /// The expenses <paramref name="recurringExpenseId"/> added that are dated after
-    /// <paramref name="after"/>, tracked, with their splits.
+    /// <paramref name="after"/>, and any of <paramref name="orIds"/> whatever their date,
+    /// tracked, with their splits.
     /// </summary>
-    Task<List<Expense>> GetAddedAfterAsync(int recurringExpenseId, DateTime after);
+    Task<List<Expense>> GetAddedAfterAsync(int recurringExpenseId, DateTime after, List<int>? orIds = null);
 
     /// <summary>
     /// Deletes <paramref name="removed"/> and <paramref name="stopped"/>, and saves every other
-    /// tracked change, in one save. A "this and following" edit or delete is one write.
+    /// tracked change. A "this and following" edit or delete is one write, so call it inside
+    /// <see cref="InTransactionAsync"/>. Throws <see cref="ConcurrentEditException"/> when an
+    /// expense changed since it was read, or when the recurring expense, edited or
+    /// <paramref name="stopped"/>, has added one since: the caller may not have read that
+    /// expense. One added between reading the expenses and reading the recurring expense goes
+    /// unnoticed, so read the recurring expense first.
     /// </summary>
     Task SaveFollowingAsync(IEnumerable<Expense> removed, RecurringExpense? stopped);
 

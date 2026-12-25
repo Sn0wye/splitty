@@ -39,7 +39,8 @@ public interface IGroupLedger
 
     /// <summary>
     /// Handles one queued request. Called only by the background worker, once per message it
-    /// reads; a request superseded by a newer write returns without replaying.
+    /// reads; a request superseded by a newer write returns without replaying. One that fails
+    /// is queued again after a delay, and the failure is thrown for the worker to log.
     /// </summary>
     Task ProcessAsync(LedgerRequest request, CancellationToken cancellationToken = default);
 }
@@ -50,14 +51,18 @@ public interface IGroupLedger
 /// </summary>
 public sealed class LedgerRequest
 {
-    internal LedgerRequest(int groupId, int generation)
+    internal LedgerRequest(int groupId, int generation, int failures = 0)
     {
         GroupId = groupId;
         Generation = generation;
+        Failures = failures;
     }
 
     public int GroupId { get; }
     public int Generation { get; }
+
+    /// How many times this request has failed so far.
+    internal int Failures { get; }
 }
 
 /// <param name="Value">What the read returned.</param>

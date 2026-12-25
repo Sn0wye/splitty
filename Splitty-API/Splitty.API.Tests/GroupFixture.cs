@@ -105,7 +105,9 @@ public sealed class GroupFixture
         int? paidBy = null,
         int[]? participants = null,
         decimal share = 10m,
-        DateOnly? endsOn = null)
+        DateOnly? endsOn = null,
+        Guid? clientId = null,
+        string? currency = null)
     {
         participants ??= [OwnerId, GuestId];
 
@@ -120,6 +122,8 @@ public sealed class GroupFixture
             repeat,
             timeZone,
             endsOn,
+            clientId,
+            currency,
             splits = participants.Select(userId => new { userId, amount = share }).ToArray()
         };
     }

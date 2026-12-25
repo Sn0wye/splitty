@@ -13,8 +13,14 @@ public class GroupService(
     IGroupLedger groupLedger
 ) : IGroupService
 {
-    public async Task<GroupDTO> CreateAsync(int userId, string name, string? description, Currency currency)
+    public async Task<GroupDTO> CreateAsync(
+        int userId, string name, string? description, Currency currency, Guid? clientId)
     {
+        if (clientId is { } id && await readModel.FindGroupByClientIdAsync(userId, id) is { } existing)
+        {
+            return await ReadAsync(existing);
+        }
+
         EnsureListed(currency);
         EnsureTextFits(name, description);
 
@@ -24,20 +30,19 @@ public class GroupService(
             Description = description,
             Currency = currency,
             CreatedBy = userId,
+            ClientId = clientId,
+            // Saved with the group in one insert, so a resend never finds one without the other.
+            Members = [new GroupMembership { UserId = userId }]
         };
 
-        await groupRepository.CreateAsync(group);
+        if (await groupRepository.CreateOnceAsync(group)) return await ReadAsync(group.Id);
 
-        var groupMembership = new GroupMembership
-        {
-            UserId = userId,
-            GroupId = group.Id,
-        };
+        // A resend of the same create got there first; its group is the answer.
+        return await ReadAsync((await readModel.FindGroupByClientIdAsync(userId, clientId!.Value))!.Value);
 
-        await groupMembershipRepository.CreateAsync(groupMembership);
-
-        return await readModel.GetGroupAsync(group.Id, userId)
-            ?? throw new KeyNotFoundException("Group not found");
+        async Task<GroupDTO> ReadAsync(int groupId) =>
+            await readModel.GetGroupAsync(groupId, userId)
+                ?? throw new KeyNotFoundException("Group not found");
     }
 
     public async Task<GroupDTO?> OpenAsync(int groupId, int userId)

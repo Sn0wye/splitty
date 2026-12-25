@@ -39,7 +39,7 @@ API ──> Service ──> Repository ──> Infrastructure (DbContext)
 | Project | Contains |
 |---|---|
 | `Splitty.API` | Controllers, `Program.cs` wiring, middleware |
-| `Splitty.Service` | Business rules, authorization decisions, read models, the group ledger and its startup recovery |
+| `Splitty.Service` | Business rules, authorization decisions, read models, the group ledger and its recovery |
 | `Splitty.Repository` | EF Core persistence, one repository per aggregate |
 | `Splitty.Infrastructure` | `ApplicationDbContext`, migrations |
 | `Splitty.Domain` | Entities only, no behavior |
@@ -52,8 +52,8 @@ one exception: `AddGroupLedger()` registers it from `Splitty.Service`, because i
 its `LedgerRepository` are `internal` and `Program.cs` cannot name them. `LedgerRepository`
 is visible only to `Splitty.Service` (`InternalsVisibleTo`), so nothing but the ledger can
 mark a group pending or clear it (see Balance recomputation). It also registers the concrete
-`GroupLedger`, because the startup recovery calls `RequeuePendingAsync`, which is not on
-`IGroupLedger`. The recovery is an `IHostedService` in `Splitty.Service`, not in
+`GroupLedger`, because the recovery calls `RequeuePendingAsync` and `RequeueLeftBehindAsync`,
+which are not on `IGroupLedger`. The recovery is a hosted service in `Splitty.Service`, not in
 `Splitty.Background`, because it needs the ledger's internal types. Services and
 repositories use **primary constructors** for injection — match that style.
 
@@ -136,6 +136,11 @@ wins over any edit**, and an edit of a deleted row is a `404`. All of it lives o
 the save that writes it, never in an outer transaction: see
 `docs/adr/0008-offline-writes.md`.
 
+`Group` has a `ClientId` too, unique per creator, so a group create may be resent the same way.
+A **repeating expense** may not start before today, unless its create carries a `clientId`: then
+it was made offline, may be up to 30 days late, and adds the repeats due since with it. Past
+that it is a `400 repeat_starts_too_early`.
+
 **Settle direction** is either way, recorded by anyone. `POST /settle` takes `fromUserId` and
 `toUserId` and records one member paying another; the caller need not be either. `withUserId`
 alone, the shape older clients send, still means the caller paid. The app offers the two
@@ -174,7 +179,9 @@ These are the rules the domain actually depends on:
    the replay is `internal` to `Splitty.Service` and reached only through `GroupLedger`,
    which runs it only for a message the background worker hands it. The one exception is
    the test project, which `InternalsVisibleTo` lets wrap the replay step to hold or fail
-   it; no production code can. Request a recomputation, never perform one.
+   it; no production code can. Request a recomputation, never perform one. Each API host has
+   its own worker, so a replay also holds a database lock on its group from before it reads
+   the rows until it commits. Two hosts, as during a deploy, replay one group in turn.
 5. **Settlements are capped at the smaller of the payer's net debt and the payee's net credit
    in that group**, whoever records them. Both positions are read from the money rows, with
    the replay's own aggregate query and `LedgerCore`, not from the stored balances or the
@@ -234,13 +241,17 @@ A rule that adds an ordinary expense to a group each time it comes due, weekly, 
 monthly, or yearly from a start date of today or later, until it is stopped or reaches its end.
 An end is optional: the last day an installment may be due (`EndsOn`), never before the start.
 A "this and following" edit can change it, add it, or clear it (`endsNever`), and a new start
-does not move it. Once the last due day on or before the end has been added, the recurring
+does not move it. Editing from a day a shorter month cut short (30 September for the 31st)
+keeps the start and so the 31st, unless the edit changes the date or the frequency. Once the
+last due day on or before the end has been added, the recurring
 expense is **finished**: it adds nothing more and leaves the Plans list, but its row stays,
 because its installments are numbered from it. Creating one
 adds its first expense at once, on the start date; after that, nothing is added before it is
 due. Each added expense is a normal expense. It comes due at local midnight in the zone it
 was created in, or the zone sent with its latest "this and following" edit; a new zone keeps
-that expense and the following ones on their days, and earlier ones keep their dates.
+that expense and the following ones on their days, and earlier ones keep their dates. A later
+edit from one of those earlier ones starts from the day it came due on, whatever day its date
+is in the new zone.
 Editing or deleting one asks whether the change applies to that expense only, or to it and
 every one after it. Participants are fixed: someone who joins later is not included until
 the recurring expense is edited. It ends when its payer or anyone in its split leaves, is
@@ -284,13 +295,13 @@ Balances are **derived state, recomputed wholesale** — never incrementally pat
 
 One module owns this: the **group ledger** (`IGroupLedger`, `GroupLedger` in
 `Splitty.Service`). It requests recomputations, handles the queued ones, replays groups,
-reads pending state and the settlement cap, and re-requests pending groups on start. The
+reads pending state and the settlement cap, and re-requests groups left pending. The
 replay sums every expense and payment split into pairwise positions with one aggregate
 query, then `LedgerCore` — pure, keyed by any member identity — turns those into pairwise
 balances, nets, simplified debts and settlement caps. The replay inserts new pairs, updates
 changed ones and zeroes pairs that disappeared, replaces the simplified debts and clears
 the pending flag, **all in one transaction**. It's idempotent by construction; a replay
-that throws leaves the group pending with nothing written.
+that throws leaves the group pending with nothing written, and is retried.
 
 It runs asynchronously. Money writes request a recomputation instead of performing one, and
 the request belongs to the write itself: `ExpenseService` (create, update, delete) and
@@ -328,6 +339,16 @@ A burst of writes therefore costs the replay already running plus one, and the f
 only when a replay that saw the latest generation finishes: its clear matches only its own
 generation. Requesting and the replay's clear are the only writes that touch the flag or
 the generation; a group rename sets its name and description in place.
+
+**Failed replays are retried.** The ledger queues the same message again after 1 second, then
+2, 4, and so on up to 5 minutes, until it succeeds or a newer write supersedes it. The delay is
+spent outside the queue, so other groups are served meanwhile.
+
+**Groups left behind are picked up.** The queue and the retries live in memory and end with
+their host. A host requests every pending group when it starts. While it runs, it looks every 30
+seconds for groups that have stayed at one pending generation since the last look, and queues
+those it has not queued itself. So a group another host left behind settles within about a
+minute. It is a message like any other, so the replay keeps its single caller (invariant 4).
 
 ## Group stats
 

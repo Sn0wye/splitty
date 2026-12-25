@@ -4,14 +4,16 @@ using Splitty.Repository.Interfaces;
 namespace Splitty.Service;
 
 /// <summary>
-/// The balance replay. Internal, and reached only through <see cref="GroupLedger"/>: a second
-/// caller racing it would insert the pairwise row neither found (invariant 4).
+/// The balance replay. Internal, and reached only through <see cref="GroupLedger"/>. Two at
+/// once for one group would insert the pairwise row neither found, or write older figures over
+/// newer ones, so the group is locked in the database, which also covers another host's
+/// (invariant 4).
 /// </summary>
 internal interface IGroupReplay
 {
     /// <summary>
-    /// Derives the group's balances and simplified debts from every expense and payment, and
-    /// writes both with the pending clear in one transaction. The clear matches only
+    /// Waits for any other replay of the group, then derives its balances and simplified debts
+    /// from every expense and payment and writes both with the pending clear, in one transaction. The clear matches only
     /// <paramref name="generation"/>. A throw leaves the group pending and nothing written.
     /// </summary>
     Task ReplayAsync(int groupId, int generation, CancellationToken cancellationToken);
@@ -19,7 +21,13 @@ internal interface IGroupReplay
 
 internal sealed class GroupReplay(ILedgerRepository ledgerRepository) : IGroupReplay
 {
-    public async Task ReplayAsync(int groupId, int generation, CancellationToken cancellationToken)
+    public Task ReplayAsync(int groupId, int generation, CancellationToken cancellationToken) =>
+        ledgerRepository.InReplayTransactionAsync(
+            groupId,
+            () => DeriveAndWriteAsync(groupId, generation, cancellationToken),
+            cancellationToken);
+
+    private async Task DeriveAndWriteAsync(int groupId, int generation, CancellationToken cancellationToken)
     {
         var positions = await ledgerRepository.GetPositionsAsync(groupId, cancellationToken);
 

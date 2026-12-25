@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Splitty.Domain.Entities;
 using Splitty.Infrastructure;
 using Splitty.Repository.Interfaces;
@@ -21,7 +22,21 @@ public class RecurringExpenseRepository(ApplicationDbContext context) : IRecurri
     public async Task SaveCatchUpAsync(List<Expense> added)
     {
         await context.Expense.AddRangeAsync(added);
-        await context.SaveChangesAsync();
+
+        try
+        {
+            await context.SaveChangesAsync();
+        }
+        // Moved, or gone: the insert may reach the missing row before the update does.
+        catch (DbUpdateException ex) when (ex is DbUpdateConcurrencyException
+                                           || ex.InnerException is PostgresException
+                                           {
+                                               SqlState: PostgresErrorCodes.ForeignKeyViolation
+                                           })
+        {
+            context.ChangeTracker.Clear();
+            throw new ConcurrentEditException(ex);
+        }
     }
 
     public Task DeleteForMemberAsync(int groupId, int userId) =>

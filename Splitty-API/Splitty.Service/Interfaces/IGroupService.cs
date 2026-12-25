@@ -16,7 +16,11 @@ public enum MembershipRemovalStatus
 
 public interface IGroupService
 {
-    Task<GroupDTO> CreateAsync(int userId, string name, string? description, Currency currency);
+    /// <summary>
+    /// A new group with <paramref name="userId"/> in it, or the one they already made under
+    /// <paramref name="clientId"/> as it is now (docs/adr/0008-offline-writes.md).
+    /// </summary>
+    Task<GroupDTO> CreateAsync(int userId, string name, string? description, Currency currency, Guid? clientId);
     /// <summary>
     /// The group as <paramref name="userId"/> sees it, after adding every expense its
     /// recurring expenses came due for. Null when the group does not exist or the user is

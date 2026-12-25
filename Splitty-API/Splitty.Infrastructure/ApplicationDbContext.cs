@@ -94,6 +94,13 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                 .HasConversion<string>()
                 .HasDefaultValue(Domain.Entities.Currency.USD);
 
+            // Unique per creator, and only where a client sent one. The plain index stays for the
+            // foreign key: a partial one cannot serve it. See docs/adr/0008-offline-writes.md.
+            entity.HasIndex(g => g.CreatedBy);
+            entity.HasIndex(g => new { g.CreatedBy, g.ClientId })
+                .IsUnique()
+                .HasFilter("\"ClientId\" IS NOT NULL");
+
             entity.HasOne(g => g.CreatedByUser)
                 .WithMany()
                 .HasForeignKey(g => g.CreatedBy)
@@ -210,9 +217,11 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.Property(r => r.Frequency).IsRequired().HasConversion<string>();
             entity.Property(r => r.StartDate).IsRequired();
             entity.Property(r => r.TimeZone).IsRequired().HasMaxLength(Domain.Entities.TextLimits.TimeZone);
-            entity.Property(r => r.AddedThrough).IsRequired();
+            // Together these tell a save that the recurring expense moved since it was read:
+            // catch-up moves AddedThrough, and an edit may put it back but moves UpdatedAt.
+            entity.Property(r => r.AddedThrough).IsRequired().IsConcurrencyToken();
+            entity.Property(r => r.UpdatedAt).IsRequired().IsConcurrencyToken();
             entity.Property(r => r.CreatedAt).IsRequired();
-            entity.Property(r => r.UpdatedAt).IsRequired();
 
             entity.HasIndex(r => r.GroupId);
 

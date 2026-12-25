@@ -22,6 +22,23 @@ internal static class LocalCalendar
             : TimeZoneInfo.ConvertTimeToUtc(local, zone);
     }
 
+    /// <summary>
+    /// The day that began at <paramref name="midnight"/>, a local midnight in a zone nobody
+    /// recorded. Read in <paramref name="zone"/> when it is midnight there. Otherwise the hour in
+    /// UTC tells: up to 10:00 it is midnight west of Greenwich, as far as Honolulu, and after
+    /// that it is midnight of the next day east of it. That misreads Pago Pago (UTC-11) and
+    /// Kiritimati (UTC+14), which share their hours with Auckland in summer and Honolulu.
+    /// </summary>
+    public static DateOnly DayStartingAt(DateTime midnight, TimeZoneInfo zone)
+    {
+        var day = DayOf(midnight, zone);
+
+        if (MidnightUtc(day, zone) == midnight) return day;
+
+        var utcDay = DateOnly.FromDateTime(midnight);
+        return midnight.TimeOfDay <= TimeSpan.FromHours(10) ? utcDay : utcDay.AddDays(1);
+    }
+
     /// The calendar day <paramref name="instant"/> falls on in <paramref name="zone"/>.
     public static DateOnly DayOf(DateTimeOffset instant, TimeZoneInfo zone) =>
         DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(instant, zone).DateTime);

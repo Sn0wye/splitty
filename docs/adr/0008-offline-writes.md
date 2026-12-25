@@ -4,8 +4,8 @@ The app is sold for trips, which is exactly when there is no network, yet every 
 one. The iOS client now keeps each group on disk and queues expense and settlement writes
 while offline, sending them when the network returns. A write sent hours later, perhaps
 twice because an answer was lost, against a row another member has since changed, has to
-stay correct. The server makes that possible with three columns on `Expense` and three error
-codes, and the client decides the rest.
+stay correct. The server makes that possible with three columns on `Expense`, one on `Group`
+and a few error codes, and the client decides the rest.
 
 ## What the server accepts
 
@@ -16,11 +16,24 @@ codes, and the client decides the rest.
   check that might have changed since the first send (membership, currency, the settlement
   cap). Two sends racing each other are settled by the index: the loser saves nothing and
   reads the winner's row.
+- **`ClientId` on a group**, the same idea for `POST /group`: unique per creator, through a
+  partial unique index on `(CreatedBy, ClientId)`. A create resent with it answers with the
+  group its first send made, as it is now, and makes nothing. The group and its creator's
+  membership are one insert, so a resend never finds a group without its member. Group reads
+  carry the `clientId`, so a client that lost the answer can tell which group is its own.
+- **A repeating expense may start before today when it carries a `ClientId`**, by up to 30 days
+  in the zone it was sent with. It was made offline and is late, not mistyped. The repeats due
+  since are added at once, once each, and a resend adds nothing (ADR 0006). Without a
+  `ClientId` it may still not start before today, so a wrong date from an older app cannot add
+  a month of expenses. Either refusal is a `400 repeat_starts_too_early`; the client asks for a
+  new start. The end, the splits, the members and the currency are checked as for any create.
 - **`Version`**, starting at 1 and going up by one on every edit, including the later rows a
   "this and following" edit rewrites. An edit may send `baseVersion`. If the row has moved on,
   the edit is refused with `409 version_conflict` and the current row in `expense`, so the
   client can merge without another read. `Version` is an EF concurrency token, so two edits
-  racing between read and save cannot both win either.
+  racing between read and save cannot both win either. A "this and following" edit is refused
+  the same way when catch-up adds an expense while it runs (ADR 0006). The row in the answer may
+  then be the one the edit was made on, and sending it again works.
 - **`LastOpId`**, the `opId` of the last edit applied. An edit resent with the same `opId`
   answers with the row instead of refusing it as a conflict with itself.
 - **`currency`** on a write, optional: the group currency the client believed it was writing
@@ -33,7 +46,8 @@ codes, and the client decides the rest.
 
 Deletion is permanent and any member may delete anything. When a delete and an edit cross,
 the delete wins in both directions. A delete never sends a version, and one that loses the
-concurrency race to an edit deletes the row anyway. An edit of a deleted row is a `404`.
+concurrency race to an edit deletes the row anyway. A "this and following" delete also takes
+an expense that catch-up adds while it runs. An edit of a deleted row is a `404`.
 Expense ids are never reused, so the client reads that `404` as "someone deleted this" and
 offers to record its edit as a new expense, which is a new row and not a restore.
 

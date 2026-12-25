@@ -22,6 +22,9 @@ public sealed class RefusalException(int statusCode, ErrorCode code, string mess
         new(409, ErrorCode.CurrencyChanged,
             $"The group's currency is now {current}. Amounts are not converted, so check them before saving again.");
 
+    public static RefusalException RepeatStartsTooEarly(string message) =>
+        new(400, ErrorCode.RepeatStartsTooEarly, message);
+
     public static RefusalException VersionConflict(ExpenseResponse current) =>
         new(409, ErrorCode.VersionConflict, "Someone else changed this since it was opened.")
         {

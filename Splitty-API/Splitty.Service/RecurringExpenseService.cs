@@ -1,4 +1,5 @@
 using Splitty.Domain.Entities;
+using Splitty.Repository;
 using Splitty.Repository.Interfaces;
 using Splitty.Service.Interfaces;
 
@@ -20,6 +21,25 @@ public class RecurringExpenseService(
     }
 
     public async Task<bool> AddDueAsync(int groupId)
+    {
+        const int maxAttempts = 10;
+
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await AddDueOnceAsync(groupId);
+            }
+            // Another member's open added these first, or an edit or delete changed what is
+            // due. What is still due now is added on the next attempt, often nothing. Each
+            // failure means another write got through, so this ends once they stop.
+            catch (ConcurrentEditException) when (attempt < maxAttempts)
+            {
+            }
+        }
+    }
+
+    private async Task<bool> AddDueOnceAsync(int groupId)
     {
         var now = timeProvider.GetUtcNow();
         var added = new List<Expense>();
