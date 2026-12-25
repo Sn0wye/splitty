@@ -321,7 +321,7 @@ struct OfflineCreateTests {
         _ = try await appState.groupSessions.open(id).expenseFormDataSource().create(request("Taxi", groupId: id))
         let group = try #require(outbox.unsentGroup(id))
         #expect(outbox.isOnlyHere(id))
-        #expect(LeaveCopy(memberCount: 1, groupName: "Trip", isOnlyHere: true).message.contains("never sent"))
+        #expect(LeaveCopy(memberCount: 1, groupName: "Trip", isOnlyHere: true).message.contains("never saved"))
 
         try await outbox.leave(group)
 
