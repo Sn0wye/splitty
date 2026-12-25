@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Splitty.Domain.Entities;
 using Splitty.DTO.Request;
 using Splitty.DTO.Response;
+using Splitty.Repository;
 using Splitty.Repository.Interfaces;
 using Splitty.Service.Interfaces;
 
@@ -150,24 +151,24 @@ public class ProfileService(
         // their row at an object the API minted for someone else.
         if (!key.StartsWith($"avatars/{userId}/", StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("Avatar key was not issued for this user.");
+            throw new RequestRefusedException("Avatar key was not issued for this user.");
         }
 
         var stored = await avatarStorage.HeadAsync(key, cancellationToken)
-            ?? throw new InvalidOperationException("No uploaded image was found for this key.");
+            ?? throw new RequestRefusedException("No uploaded image was found for this key.");
 
         if (stored.ContentLength > avatarStorage.MaxBytes)
         {
             await DiscardAsync(key, cancellationToken);
 
-            throw new InvalidOperationException($"Avatar exceeds the {avatarStorage.MaxBytes} byte limit.");
+            throw new RequestRefusedException($"Avatar exceeds the {avatarStorage.MaxBytes} byte limit.");
         }
 
         if (!string.Equals(stored.ContentType, avatarStorage.ContentType, StringComparison.OrdinalIgnoreCase))
         {
             await DiscardAsync(key, cancellationToken);
 
-            throw new InvalidOperationException($"Avatar must be {avatarStorage.ContentType}.");
+            throw new RequestRefusedException($"Avatar must be {avatarStorage.ContentType}.");
         }
 
         return key;

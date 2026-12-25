@@ -114,7 +114,7 @@ public class ExpenseService(
 
         if (expense.Type == ExpenseType.Payment)
         {
-            throw new InvalidOperationException(
+            throw new RequestRefusedException(
                 "This is a settlement. Delete it through /group/{groupId}/settlements/{expenseId}.");
         }
 
@@ -228,7 +228,7 @@ public class ExpenseService(
         // splits are rebuilt rather than accepted, neither of which this path does.
         if (expense.Type == ExpenseType.Payment)
         {
-            throw new InvalidOperationException(
+            throw new RequestRefusedException(
                 "This is a settlement. Edit it through /group/{groupId}/settlements/{expenseId}.");
         }
 

@@ -182,7 +182,7 @@ public class BalanceService(
 
         if (peerSplit is null)
         {
-            throw new InvalidOperationException("This settlement has no counterparty.");
+            throw new RequestRefusedException("This settlement has no counterparty.");
         }
 
         var payee = await userRepository.GetByIdAsync(peerSplit.UserId);
@@ -257,7 +257,7 @@ public class BalanceService(
 
         if (expense.Type != ExpenseType.Payment)
         {
-            throw new InvalidOperationException(
+            throw new RequestRefusedException(
                 "This is an expense, not a settlement. Use /group/{groupId}/expenses/{expenseId}.");
         }
 

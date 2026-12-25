@@ -70,7 +70,7 @@ public static class CommandInterceptorExtensions
 {
     public static WebApplicationFactory<Program> WithInterceptor(
         this WebApplicationFactory<Program> factory,
-        CommandInterceptor interceptor) =>
+        IInterceptor interceptor) =>
         factory.WithWebHostBuilder(builder =>
             builder.ConfigureTestServices(services =>
                 services.ConfigureDbContext<ApplicationDbContext>(options =>

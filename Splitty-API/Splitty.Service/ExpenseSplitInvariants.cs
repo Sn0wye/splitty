@@ -1,4 +1,5 @@
 using Splitty.Domain.Entities;
+using Splitty.Repository;
 
 namespace Splitty.Service;
 
@@ -94,28 +95,28 @@ internal static class ExpenseSplitInvariants
     {
         if (splits is null || splits.Count != 2)
         {
-            throw new InvalidOperationException("A payment must have exactly two splits.");
+            throw new RequestRefusedException("A payment must have exactly two splits.");
         }
 
         if (mode is not null)
         {
-            throw new InvalidOperationException("A payment must not have a split mode.");
+            throw new RequestRefusedException("A payment must not have a split mode.");
         }
 
         if (amount <= 0)
         {
-            throw new InvalidOperationException("A payment's amount must be greater than zero.");
+            throw new RequestRefusedException("A payment's amount must be greater than zero.");
         }
 
         if (splits[0].Amount + splits[1].Amount != 0)
         {
-            throw new InvalidOperationException(
+            throw new RequestRefusedException(
                 "A payment's splits must be equal in magnitude and opposite in sign.");
         }
 
         if (Math.Abs(splits[0].Amount) != amount)
         {
-            throw new InvalidOperationException(
+            throw new RequestRefusedException(
                 "A payment's splits must match its amount.");
         }
     }
