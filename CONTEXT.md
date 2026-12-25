@@ -396,7 +396,8 @@ API exchanges it at oauth2.googleapis.com/token with the *Web* client id + secre
 
 POST /auth/refresh { refreshToken }
   → revokes the presented row, inserts its replacement in the same family
-  → 200 { token, refreshToken }   or 401 for unknown, expired, revoked or reused
+  → 200 { token, refreshToken }   or 401 for unknown, expired, revoked or reused,
+    503 when another request changed the family first
 
 POST /auth/logout { refreshToken }
   → revokes the token's whole family
@@ -427,7 +428,8 @@ it `token`.
 
 **Refresh token**:
 An opaque credential (32 random bytes, base64url) traded at `POST /auth/refresh` for a new
-access token and a new refresh token. Each one works once. Stored only as a SHA-256 hash in
+access token and a new refresh token. Each one is used once, unless the answer was lost (see
+Reuse detection). Stored only as a SHA-256 hash in
 `RefreshToken`; the raw value is never stored or logged. Expires after
 `Jwt:RefreshTokenDays` (default 90) without a refresh, and each refresh starts that window
 again. The client never reads the expiry.
@@ -440,8 +442,10 @@ leaves the others signed in.
 _Avoid_: session
 
 **Reuse detection.** Presenting a refresh token that was already revoked revokes every live
-row in its family, then 401s. Two concurrent refreshes with the same token count as reuse,
-because only one can win the conditional update. Unknown, expired, revoked and reused
+row in its family, then 401s. The exception is a **lost answer**: a token rotated in the last 30
+days whose replacement nobody used gets a new pair, and that replacement is revoked. Of two
+concurrent refreshes in one family only one wins; the other changes nothing and answers 503, so
+the client sends it again. Unknown, expired, revoked and reused
 tokens all get the same 401 message; logout answers 204 for any token, or none. See
 `docs/adr/0005-short-access-tokens-with-rotating-refresh-tokens.md`.
 
@@ -695,7 +699,7 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   `TokenRefresher`.
 - `TokenRefresher` — owns the stored credentials. Refreshes before a request when the access
   token's `exp` is within 60 seconds. One refresh runs at a time and concurrent callers await
-  it, because two refreshes with the same token look like reuse. Only a 401 from
+  it, because of two refreshes with the same token only one gets a pair. Only a 401 from
   `/auth/refresh` clears the credentials and posts `.unauthorizedError`; a network failure or
   5xx keeps them.
 - `CredentialStore` — saves, loads and clears `Credentials`, the access and refresh token as
