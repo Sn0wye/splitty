@@ -166,7 +166,11 @@ enum RecurringProjection {
     static func applying(_ write: PendingWrite, to rows: [Expense]) -> [Expense] {
         let changes = write.changes
         let changed = Set(changes.map(\.id))
-        let shown = rows.filter { !changed.contains($0.id) } + changes.compactMap(\.after)
+        // The row this adds is the one the server stored for it, if its answer was lost and a
+        // read has brought that already.
+        let landed = write.addsRow ? write.id : nil
+        let shown = rows.filter { !changed.contains($0.id) && (landed == nil || $0.clientId != landed) }
+            + changes.compactMap(\.after)
 
         switch write.action {
         case .deleteFollowing(let base, _):

@@ -97,8 +97,9 @@ enum SubmitResult {
 /// order they were made, kept on disk until they land (ADR 0008).
 ///
 /// A write that fails on the network stays and is retried with backoff, and again whenever
-/// the network comes back or the app returns to the foreground. A write the server refuses
-/// in a way only the member can resolve keeps a `problem` and waits.
+/// the network comes back or the app returns to the foreground. One the server fails on waits on
+/// its own, with the rest of its group, while the other groups' writes go out. A write the
+/// server refuses in a way only the member can resolve keeps a `problem` and waits.
 @MainActor
 final class Outbox: ObservableObject {
     static let shared = Outbox(store: .shared, transport: .live, watchesNetwork: true)
@@ -119,10 +120,20 @@ final class Outbox: ObservableObject {
     private let wait: (Duration) async throws -> Void
     private var monitor: NWPathMonitor?
     private var drainTask: Task<Void, Never>?
-    private var retryTask: Task<Void, Never>?
-    /// Writes that failed on their own and wait for `setAsideTask` without holding up the rest.
-    private var setAside: Set<UUID> = []
-    private var setAsideTask: Task<Void, Never>?
+    /// Which `drainTask` is the current one: a cancelled one can finish after the next started.
+    private var drainId = UUID()
+    /// Set while nothing is sent because nothing would get through.
+    private var pauseTask: Task<Void, Never>?
+    /// How many times in a row the queue paused without an answer from the server in between.
+    private var pauses = 0
+    /// Writes that failed and wait on a timer of their own, with what depends on them. The rest
+    /// goes on.
+    private var setAside: [UUID: Task<Void, Never>] = [:]
+    /// Writes that failed since the server last answered one. A second one means an outage
+    /// rather than a write the server cannot take.
+    private var failedInARow: Set<UUID> = []
+    /// The write a screen gave up waiting on while it was on the wire.
+    private var stalledId: UUID?
     private var waiters: [UUID: [CheckedContinuation<SubmitResult, Never>]] = [:]
     /// Writes whose first send a screen is waiting on: a refusal drops them and is shown
     /// there instead of being kept as a problem.
@@ -155,9 +166,7 @@ final class Outbox: ObservableObject {
         guard self.userId != userId else { return }
         drainTask?.cancel()
         drainTask = nil
-        retryTask?.cancel()
-        retryTask = nil
-        stopWaitingAside()
+        forgetFailures()
         sendingId = nil
         self.userId = userId
         writes = userId.map(store.pendingWrites(user:)) ?? []
@@ -213,6 +222,21 @@ final class Outbox: ObservableObject {
         return (listed + creates.compactMap(\.newGroup)).filter { !isLeaving($0.id) }.map(shown)
     }
 
+    /// How the unsent writes move the member's own net in each group, from the rows this device
+    /// kept for it: the same estimate the group shows once it is open.
+    func unsentNets() -> [Int: Int] {
+        guard let userId else { return [:] }
+        let byGroup = Dictionary(grouping: writes.filter { !$0.changes.isEmpty }) { $0.groupId ?? 0 }
+        return byGroup.reduce(into: [:]) { nets, group in
+            guard let rows = cache?.snapshot(groupId: group.key)?.expenses else {
+                nets[group.key] = group.value.reduce(0) { $0 + ($1.nets[userId] ?? 0) }
+                return
+            }
+            let shown = group.value.reduce(rows) { RecurringProjection.applying($1, to: $0) }
+            nets[group.key] = LedgerMath.move(from: rows, to: shown)[userId]
+        }
+    }
+
     /// The group `groupId` is, while its create is still in the queue.
     func unsentGroup(_ groupId: Int) -> Group? { create(of: groupId)?.newGroup }
 
@@ -265,8 +289,8 @@ final class Outbox: ObservableObject {
     /// returns the error, so the screen that made it can say why, the same as online.
     func submit(_ write: PendingWrite, timeout: Duration = .seconds(8)) async -> SubmitResult {
         guard let queued = enqueue(write) else { return .queued }
-        // Nothing made in a new group can go out while its create waits for a retry.
-        guard isOnline, !heldWrites(including: setAside).contains(queued.id) else { return .queued }
+        // The screen has nothing to wait for when this cannot go out yet.
+        guard isOnline, !isWaiting(queued.id), sendingId == nil || sendingId != stalledId else { return .queued }
         submitted.insert(queued.id)
         let result = await answer(to: queued.id, timeout: timeout)
         submitted.remove(queued.id)
@@ -279,7 +303,9 @@ final class Outbox: ObservableObject {
             drain()
             Task { [weak self] in
                 try? await Task.sleep(for: timeout)
-                self?.resume(id, with: .queued)
+                guard let self, waiters[id] != nil else { return }
+                stalledId = sendingId
+                resume(id, with: .queued)
             }
         }
     }
@@ -380,7 +406,7 @@ final class Outbox: ObservableObject {
         change(&writes[index])
         writes[index].problem = nil
         writes[index].attempts = 0
-        setAside.remove(id)
+        stopWaitingAside(id)
         persist()
         events.send(.changed(writes[index]))
         drain()
@@ -388,9 +414,7 @@ final class Outbox: ObservableObject {
 
     /// Sends what is waiting now rather than at the next retry.
     func resume() {
-        retryTask?.cancel()
-        retryTask = nil
-        stopWaitingAside()
+        forgetFailures()
         drain()
     }
 
@@ -417,7 +441,7 @@ final class Outbox: ObservableObject {
                 writes[index].action = .editProfile(ProfileEdit(name: edit.name ?? earlier.name,
                                                                 photo: edit.photo ?? earlier.photo))
                 writes[index].problem = nil
-                setAside.remove(writes[index].id)
+                stopWaitingAside(writes[index].id)
                 return nil
             }
             return add(write)
@@ -680,15 +704,17 @@ final class Outbox: ObservableObject {
     // MARK: - Sending
 
     private func drain() {
-        guard drainTask == nil, retryTask == nil, userId != nil else { return }
+        guard drainTask == nil, pauseTask == nil, userId != nil else { return }
+        let id = UUID()
+        drainId = id
         drainTask = Task { [weak self] in
             await self?.sendAll()
-            self?.drainTask = nil
+            if self?.drainId == id { self?.drainTask = nil }
         }
     }
 
     private func sendAll() async {
-        while !Task.isCancelled, let next = nextReady() {
+        while !Task.isCancelled, pauseTask == nil, let next = nextReady() {
             sendingId = next.id
             // Kept before the send: an app killed while waiting for the answer must know on
             // its next launch that the server may already have this.
@@ -697,29 +723,20 @@ final class Outbox: ObservableObject {
                 persist()
             }
             let outcome = await send(next)
-            sendingId = nil
             guard !Task.isCancelled else { return }
+            sendingId = nil
+            if case .retry = outcome {} else { serverAnswered() }
 
             switch outcome {
             case .confirmed(let row):
-                followOn(from: next, stored: row)
-                writes.removeAll { $0.id == next.id }
-                persist()
-                cache?.record(next)
-                events.send(.confirmed(next, row: row))
-                resume(next.id, with: .confirmed(row))
+                confirm(next, stored: row)
             case .groupSaved(let stored):
-                followOn(from: next, stored: nil)
-                writes.removeAll { $0.id == next.id }
-                persist()
                 // What the server kept is what the group is now, whatever was asked for.
                 var saved = next
                 if case .editGroup(let edit, let base) = next.action {
                     saved.action = .editGroup(edit.adding(stored.details), base: base)
                 }
-                cache?.record(saved)
-                events.send(.confirmed(saved, row: nil))
-                resume(next.id, with: .confirmed(nil))
+                confirm(saved, stored: nil)
             case .groupCreated(let stored):
                 guard let group = settle(next, as: stored) else { return }
                 events.send(.groupCreated(next, group: group))
@@ -731,23 +748,12 @@ final class Outbox: ObservableObject {
                     persist()
                     events.send(.changed(rebased))
                 }
-            case .retry(let mayHaveLanded):
-                if let index = writes.firstIndex(where: { $0.id == next.id }) {
-                    writes[index].attempts += 1
-                    writes[index].mayHaveLanded = next.mayBeApplied || mayHaveLanded
-                    persist()
-                    // Photo storage being down, or one group's balances still pending, says
-                    // nothing about the other writes, so those go on.
-                    // Nor does a new group, whose own writes wait for it.
-                    if next.profileEdit != nil || next.isMembership || next.newGroup != nil {
-                        waitAside(next.id, after: writes[index].attempts)
-                        resume(next.id, with: .queued)
-                        continue
-                    }
-                    scheduleRetry(after: writes[index].attempts)
-                }
-                resume(next.id, with: .queued)
-                return
+            case .retry(let reason, let mayHaveLanded):
+                guard let index = writes.firstIndex(where: { $0.id == next.id }) else { continue }
+                writes[index].attempts += 1
+                writes[index].mayHaveLanded = next.mayBeApplied || mayHaveLanded
+                persist()
+                keepWaiting(next.id, attempts: writes[index].attempts, because: reason)
             case .problem(let problem, let error):
                 if submitted.contains(next.id), Self.dropsOnFirstSend(problem) {
                     writes.removeAll { $0.id == next.id }
@@ -764,8 +770,36 @@ final class Outbox: ObservableObject {
                     if let group = next.newGroup, isLeaving(group.id) { dropGroup(group.id) }
                     resume(next.id, with: .queued)
                 }
+                releaseWaiters()
             }
         }
+    }
+
+    /// Takes a write the server has applied off the queue, with the saved copies as it leaves
+    /// them: one transaction, so an app killed at any point has the write or its result.
+    private func confirm(_ write: PendingWrite, stored: Expense?) {
+        followOn(from: write, stored: stored)
+        writes.removeAll { $0.id == write.id }
+        stopWaitingAside(write.id)
+        persist(alongWith: cache?.copies(after: write, stored: stored) ?? [:])
+        if write.isLeave, let groupId = write.groupId { cache?.remove(groupId: groupId) }
+        events.send(.confirmed(write, row: stored))
+        resume(write.id, with: .confirmed(stored))
+    }
+
+    /// `rows` as the server listed them. A create or a payment among them landed, whatever
+    /// became of its answer: the row is the answer. Until this is known, the row and the one
+    /// this device made are the same expense twice.
+    func recognize(_ rows: [Expense]) {
+        for write in writes where write.id != sendingId && write.addsRow && write.mayBeApplied {
+            guard let stored = rows.first(where: { $0.clientId == write.id }) else { continue }
+            confirm(write, stored: stored)
+        }
+    }
+
+    /// Whether the server may hold a write of `groupId` that this device still counts as unsent.
+    func isUncertain(_ groupId: Int) -> Bool {
+        writes.contains { $0.groupId == groupId && !$0.changes.isEmpty && $0.mayBeApplied }
     }
 
     /// Brings the writes made after `sent` up to the rows it left on the server.
@@ -802,6 +836,7 @@ final class Outbox: ObservableObject {
     /// killed at any point has either the group still to send, or all of it under its real id.
     private func settle(_ create: PendingWrite, as stored: GroupMutationResponse) -> Group? {
         guard let userId, var group = create.newGroup else { return nil }
+        stopWaitingAside(create.id)
         let localId = group.id
         group.id = stored.id
         group.clientId = create.id
@@ -824,20 +859,36 @@ final class Outbox: ObservableObject {
         return group
     }
 
-    /// The first write in order that nothing holds back.
+    /// The first write in order that nothing holds back. During an outage, one that has not
+    /// failed in it yet: were the server only failing on some writes, the first of them would
+    /// otherwise be all it is ever sent.
     private func nextReady() -> PendingWrite? {
-        let held = heldWrites(including: setAside)
+        first(notHeldBy: waiting) ?? first(notHeldBy: Set(setAside.keys))
+    }
+
+    private func first(notHeldBy waiting: Set<UUID>) -> PendingWrite? {
+        let held = heldWrites(including: waiting)
         return writes.first { !held.contains($0.id) }
     }
 
+    /// The writes that failed and are not about to be sent again.
+    private var waiting: Set<UUID> { failedInARow.union(setAside.keys) }
+
+    /// Whether `id` cannot go out before a retry.
+    private func isWaiting(_ id: UUID) -> Bool {
+        pauseTask != nil || heldWrites(including: waiting).contains(id)
+    }
+
     /// The writes that cannot go out: the ones with a problem, those in `waiting`, and
-    /// whatever was made on top of either.
+    /// whatever was made on top of either. Behind one in `waiting`, that is everything later in
+    /// its group: a payment is refused if it arrives before the expense it pays for.
     private func heldWrites(including waiting: Set<UUID> = []) -> Set<UUID> {
         var held: Set<UUID> = []
         var rows: Set<Int> = []
         var groups: Set<Int> = []
         var relabelledGroups: Set<Int> = []
         var missingGroups: Set<Int> = []
+        var waitingGroups: Set<Int> = []
         var holdsProfile = false
         for write in writes {
             let ids = write.changes.map(\.id)
@@ -846,6 +897,7 @@ final class Outbox: ObservableObject {
                 || !rows.isDisjoint(with: ids)
                 // Nothing can be sent to a group the server does not have.
                 || write.groupId.map(missingGroups.contains) == true
+                || write.groupId.map(waitingGroups.contains) == true
                 || write.profileEdit != nil && holdsProfile
                 // Amounts in the new currency wait for the group to have it.
                 || write.groupId.map { hasAmounts && relabelledGroups.contains($0) } == true
@@ -858,6 +910,9 @@ final class Outbox: ObservableObject {
             rows.formUnion(ids)
             if write.profileEdit != nil { holdsProfile = true }
             if let group = write.newGroup { missingGroups.insert(group.id) }
+            // Nothing made since depends on a leave or a removal, which can wait a long time for
+            // the balances.
+            if waiting.contains(write.id), !write.isMembership, let groupId = write.groupId { waitingGroups.insert(groupId) }
             // A refused leave or removal changed nothing, so nothing depends on it.
             if let groupId = write.groupId, !(write.isMembership && write.problem != nil) {
                 groups.insert(groupId)
@@ -867,12 +922,22 @@ final class Outbox: ObservableObject {
         return held
     }
 
+    /// Why a write is sent again later.
+    private enum RetryReason {
+        /// Nothing gets through: no network, no session, or too many requests.
+        case unreachable
+        /// The server failed on it. That can be the write or an outage.
+        case failed
+        /// The server answered that this one has to wait.
+        case notYet
+    }
+
     private enum Outcome {
         case confirmed(Expense?)
         case groupSaved(GroupMutationResponse)
         case groupCreated(GroupMutationResponse)
         /// Try again later.
-        case retry(mayHaveLanded: Bool)
+        case retry(RetryReason, mayHaveLanded: Bool)
         /// Try again at once, as this: merged onto a newer row, or made to fit it.
         case rebased(PendingWrite)
         case problem(PendingWrite.Problem, Error)
@@ -960,7 +1025,11 @@ final class Outbox: ObservableObject {
         } catch let error as AvatarUploadError {
             return .problem(.refused(message: error.displayMessage), error)
         } catch {
-            return classify(error, for: write)
+            let outcome = classify(error, for: write)
+            // The photo goes to its own storage, so not reaching that says nothing yet about
+            // the server the other writes go to.
+            if case .retry(.unreachable, let mayHaveLanded) = outcome { return .retry(.failed, mayHaveLanded: mayHaveLanded) }
+            return outcome
         }
     }
 
@@ -1045,29 +1114,29 @@ final class Outbox: ObservableObject {
     }
 
     private func classify(_ error: Error, for write: PendingWrite) -> Outcome {
-        if error.isCancellation { return .retry(mayHaveLanded: true) }
-        guard let apiError = error as? APIError else { return .retry(mayHaveLanded: true) }
+        if error.isCancellation { return .retry(.unreachable, mayHaveLanded: true) }
+        guard let apiError = error as? APIError else { return .retry(.unreachable, mayHaveLanded: true) }
 
         switch apiError {
         case .networkError(let underlying):
-            return .retry(mayHaveLanded: !Self.neverReachedServer(underlying))
+            return .retry(.unreachable, mayHaveLanded: !Self.neverReachedServer(underlying))
         case .missingBaseURL, .invalidBaseURL, .noAuthToken:
-            return .retry(mayHaveLanded: false)
+            return .retry(.unreachable, mayHaveLanded: false)
         case .invalidResponse:
-            return .retry(mayHaveLanded: true)
+            return .retry(.unreachable, mayHaveLanded: true)
         case .decodingError where write.newGroup != nil:
             // It landed, but the id is what everything made in it waits for.
-            return .retry(mayHaveLanded: true)
+            return .retry(.notYet, mayHaveLanded: true)
         case .decodingError:
             // The server answered 2xx: the write landed, and the next read brings the row.
             // Retrying would resend into the same answer forever.
             return .confirmed(nil)
         case .httpError(let status, _) where status >= 500 || status == 408:
-            return .retry(mayHaveLanded: true)
+            return .retry(.failed, mayHaveLanded: true)
         case .httpError(let status, _) where status == 429 || status == 401:
-            return .retry(mayHaveLanded: false)
+            return .retry(.unreachable, mayHaveLanded: false)
         case .refused(_, .balancesPending, _):
-            return .retry(mayHaveLanded: false)
+            return .retry(.notYet, mayHaveLanded: false)
         case .refused(_, .outstandingBalance, _):
             return .problem(.outstandingBalance, error)
         // The leave route answers 403 only to someone who is not in the group, and the
@@ -1142,31 +1211,69 @@ final class Outbox: ObservableObject {
         }
     }
 
-    private func scheduleRetry(after attempts: Int) {
-        retryTask?.cancel()
-        let delay = Self.retryDelay(after: attempts)
-        retryTask = Task { [weak self] in
+    // MARK: - Waiting
+
+    /// Holds a write that failed until its next try, and the whole queue when the others would
+    /// not get through either.
+    private func keepWaiting(_ id: UUID, attempts: Int, because reason: RetryReason) {
+        switch reason {
+        case .unreachable:
+            failedInARow.insert(id)
+            pause()
+        case .failed:
+            failedInARow.insert(id)
+            waitAside(id, after: attempts)
+            if failedInARow.count > 1 { pause() }
+        case .notYet:
+            serverAnswered()
+            waitAside(id, after: attempts)
+        }
+        releaseWaiters()
+    }
+
+    private func pause() {
+        pauses += 1
+        pauseTask?.cancel()
+        let delay = Self.retryDelay(after: pauses)
+        pauseTask = Task { [weak self] in
             do { try await self?.wait(delay) } catch { return }
-            self?.retryTask = nil
+            self?.pauseTask = nil
             self?.drain()
         }
     }
 
     private func waitAside(_ id: UUID, after attempts: Int) {
-        setAside.insert(id)
-        setAsideTask?.cancel()
         let delay = Self.retryDelay(after: attempts)
-        setAsideTask = Task { [weak self] in
+        setAside.updateValue(Task { [weak self] in
             do { try await self?.wait(delay) } catch { return }
-            self?.stopWaitingAside()
+            self?.setAside[id] = nil
             self?.drain()
-        }
+        }, forKey: id)?.cancel()
     }
 
-    private func stopWaitingAside() {
-        setAsideTask?.cancel()
-        setAsideTask = nil
-        setAside = []
+    private func stopWaitingAside(_ id: UUID) {
+        setAside.removeValue(forKey: id)?.cancel()
+        failedInARow.remove(id)
+    }
+
+    /// The server is up. What failed while it was not has no reason to wait any longer.
+    private func serverAnswered() {
+        if pauses > 0 { forgetFailures() } else { failedInARow = [] }
+    }
+
+    private func forgetFailures() {
+        pauseTask?.cancel()
+        pauseTask = nil
+        pauses = 0
+        for task in setAside.values { task.cancel() }
+        setAside = [:]
+        failedInARow = []
+        stalledId = nil
+    }
+
+    /// Lets go of the screens waiting on a write that cannot go out before a retry.
+    private func releaseWaiters() {
+        for id in waiters.keys where isWaiting(id) { resume(id, with: .queued) }
     }
 
     private static func retryDelay(after attempts: Int) -> Duration {
@@ -1177,9 +1284,9 @@ final class Outbox: ObservableObject {
         for waiter in waiters.removeValue(forKey: id) ?? [] { waiter.resume(returning: result) }
     }
 
-    private func persist() {
+    private func persist(alongWith copies: [String: Data] = [:]) {
         guard let userId else { return }
-        store.savePendingWrites(writes, user: userId)
+        store.savePendingWrites(writes, user: userId, alongWith: copies)
         dropUnusedPhotos()
     }
 
@@ -1240,22 +1347,32 @@ struct GroupCache {
         store.set(plans, user: userId, key: PlansSnapshot.key(groupId: groupId))
     }
 
-    /// Brings the saved copies up to a change of the group the server has confirmed, so it
-    /// still shows if the next read fails.
-    func record(_ write: PendingWrite) {
-        guard let groupId = write.groupId, write.changes.isEmpty else { return }
+    /// The saved copies with a write the server has confirmed in them, so it still shows if the
+    /// next read fails or never comes. `stored` is the row the server answered with.
+    func copies(after write: PendingWrite, stored: Expense?) -> [String: Data] {
+        guard let groupId = write.groupId else { return [:] }
+        var copies: [String: Data] = [:]
+        var moved = write.nets
+        if !write.isLeave, var snapshot = snapshot(groupId: groupId) {
+            let rows = write.confirmed(in: snapshot.expenses, stored: stored)
+            moved = LedgerMath.move(from: snapshot.expenses, to: rows)
+            snapshot.expenses = rows
+            snapshot.group = snapshot.group.map(write.applied(to:))
+            snapshot.group?.netBalanceCents += moved[userId] ?? 0
+            snapshot.summary = snapshot.summary.map {
+                LedgerMath.projected($0, adding: moved, members: snapshot.group?.members ?? [])
+            }
+            copies[GroupSnapshot.key(groupId: groupId)] = store.encode(snapshot)
+        }
         if var saved = groups {
-            saved.groups = write.isLeave
-                ? saved.groups.filter { $0.id != groupId }
-                : saved.groups.map(write.applied(to:))
-            store.set(saved, user: userId, key: GroupsSnapshot.key)
+            if write.isLeave { saved.groups.removeAll { $0.id == groupId } }
+            for index in saved.groups.indices where saved.groups[index].id == groupId {
+                saved.groups[index] = write.applied(to: saved.groups[index])
+                saved.groups[index].netBalanceCents += moved[userId] ?? 0
+            }
+            copies[GroupsSnapshot.key] = store.encode(saved)
         }
-        if write.isLeave {
-            remove(groupId: groupId)
-        } else if var snapshot = snapshot(groupId: groupId), let group = snapshot.group {
-            snapshot.group = write.applied(to: group)
-            save(snapshot, groupId: groupId)
-        }
+        return copies
     }
 
     /// `groupId` as this device last read it, for a write whose group is not on screen.

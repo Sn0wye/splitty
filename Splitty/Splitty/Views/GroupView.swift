@@ -267,7 +267,10 @@ struct GroupView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .refreshable { await session.refresh() }
+        .refreshable {
+            session.outbox?.resume()
+            await session.refresh()
+        }
         // The title lives in the scroll content, so the toolbar picks it up as it leaves.
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top > titleCollapseOffset

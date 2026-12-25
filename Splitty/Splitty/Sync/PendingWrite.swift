@@ -178,6 +178,14 @@ struct PendingWrite: Codable, Identifiable, Equatable {
 
     func touches(_ expenseId: Int) -> Bool { changes.contains { $0.id == expenseId } }
 
+    /// Whether the server stores a new row for this, under this write's id as its `clientId`.
+    var addsRow: Bool {
+        switch action {
+        case .createExpense, .settle: true
+        default: false
+        }
+    }
+
     var isDelete: Bool {
         switch action {
         case .deleteExpense, .deleteSettlement, .deleteFollowing: true
@@ -253,6 +261,24 @@ struct PendingWrite: Codable, Identifiable, Equatable {
                 nets = LedgerMath.adding(nets, LedgerMath.nets(of: before).mapValues { -$0 })
             }
         }
+    }
+}
+
+// MARK: - Rows as a confirmed write leaves them
+
+extension PendingWrite {
+    /// `rows`, as the server listed them, once it has applied this write and answered with
+    /// `stored`.
+    func confirmed(in rows: [Expense], stored: Expense?) -> [Expense] {
+        // A "this and following" edit raises the version of each later row too, and the next edit
+        // of one made here has to say so.
+        let write = countingOwnEdit(of: Set(changes.map(\.id)))
+        var rows = RecurringProjection.applying(write, to: rows).filter { $0.id > 0 }
+        if let stored {
+            rows.removeAll { $0.id == stored.id }
+            rows.append(stored)
+        }
+        return rows
     }
 }
 

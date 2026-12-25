@@ -30,7 +30,12 @@ class GroupsViewModel: ObservableObject {
     var groups: [Group] {
         get {
             guard let outbox else { return readGroups }
-            let shown = outbox.shown(readGroups)
+            let nets = unsentNets(in: outbox)
+            let shown = outbox.shown(readGroups).map { group in
+                var group = group
+                group.netBalanceCents += nets[group.id] ?? 0
+                return group
+            }
             guard outbox.writes.contains(where: { $0.newGroup != nil }) else { return shown }
             return Group.recentFirst(shown, recentlyOpened: recentlyOpened)
         }
@@ -51,6 +56,9 @@ class GroupsViewModel: ObservableObject {
     private var outboxEvents: AnyCancellable?
     /// The groups opened this launch, newest first, as of the last load.
     private var recentlyOpened: [Int] = []
+    /// How the unsent writes move the member's net in each group, with the queue it was worked
+    /// out from. Reading a group's saved rows is too slow to do on every render.
+    private var unsentNets: (writes: [PendingWrite], cents: [Int: Int]) = ([], [:])
     /// What the server confirmed while a read was out, whose answer may predate it.
     private var confirmedSinceRead: [([Group]) -> [Group]] = []
 
@@ -104,28 +112,54 @@ class GroupsViewModel: ObservableObject {
         readGroups.removeAll { $0.id == id }
     }
 
+    /// The saved rows changed, so the estimate made from them may have too.
+    private func forgetUnsentNets() {
+        guard !unsentNets.writes.isEmpty else { return }
+        objectWillChange.send()
+        unsentNets = ([], [:])
+    }
+
+    private func unsentNets(in outbox: Outbox) -> [Int: Int] {
+        if unsentNets.writes != outbox.writes {
+            unsentNets = (outbox.writes, outbox.unsentNets())
+        }
+        return unsentNets.cents
+    }
+
     /// Shows the unsent changes in `outbox` on the list, and keeps each one the server confirms.
     func follow(_ outbox: Outbox?) {
         guard let outbox, self.outbox !== outbox else { return }
         self.outbox = outbox
-        outboxEvents = outbox.events.sink { [weak self] event in
-            guard let self, let change = Self.change(by: event) else { return }
+        outboxEvents = outbox.events.sink { [weak self, weak outbox] event in
+            guard let self, let outbox, let change = change(by: event, in: outbox) else { return }
             confirmedSinceRead.append(change)
             readGroups = change(readGroups)
         }
     }
 
     /// What `event` does to the list, if anything.
-    private static func change(by event: OutboxEvent) -> (([Group]) -> [Group])? {
+    private func change(by event: OutboxEvent, in outbox: Outbox) -> (([Group]) -> [Group])? {
         switch event {
         case .confirmed(let write, _) where write.isLeave:
-            { $0.filter { $0.id != write.groupId } }
+            return { $0.filter { $0.id != write.groupId } }
         case .confirmed(let write, _) where write.changes.isEmpty:
-            { $0.map(write.applied(to:)) }
+            return { $0.map(write.applied(to:)) }
+        case .confirmed(let write, _):
+            // The saved list already counts it, from the rows the server has now.
+            guard let id = write.groupId, let shown = group(id), let saved = outbox.cache?.groups?.groups.first(where: { $0.id == id })
+            else { return nil }
+            let moved = saved.netBalanceCents - shown.netBalanceCents
+            return { groups in
+                groups.map { group in
+                    var group = group
+                    if group.id == id { group.netBalanceCents += moved }
+                    return group
+                }
+            }
         case .groupCreated(_, let group):
-            { groups in groups.contains { $0.id == group.id } ? groups : groups + [group] }
+            return { groups in groups.contains { $0.id == group.id } ? groups : groups + [group] }
         default:
-            nil
+            return nil
         }
     }
     
@@ -180,17 +214,24 @@ class GroupsViewModel: ObservableObject {
                 if Task.isCancelled { return }
                 if let saved = cache.snapshot(groupId: group.id), saved.savedAt > Date().addingTimeInterval(-3600),
                    // A group made here is saved empty when it is created; its expenses follow.
-                   !saved.expenses.isEmpty || group.lastActivityAt == nil {
+                   !saved.expenses.isEmpty || group.lastActivityAt == nil,
+                   // A write whose answer was lost: these rows say whether it landed.
+                   outbox?.isUncertain(group.id) != true {
                     continue
                 }
+                let before = cache.snapshot(groupId: group.id)
                 guard let expenses = try? await ExpenseService.shared.getExpenses(groupId: group.id) else { return }
                 let summary = try? await GroupService.shared.getBalanceSummary(groupId: group.id)
                 if Task.isCancelled { return }
-                // A session that read the group in the meantime saved something newer.
-                if let saved = cache.snapshot(groupId: group.id), saved.savedAt > Date().addingTimeInterval(-60) {
+                // A session that read the group in the meantime saved something newer, and a write
+                // confirmed in the meantime may not be in these rows.
+                if let saved = cache.snapshot(groupId: group.id),
+                   saved.savedAt != before?.savedAt || saved.expenses != before?.expenses {
                     continue
                 }
                 cache.save(GroupSnapshot(group: group, expenses: expenses, summary: summary, savedAt: Date()), groupId: group.id)
+                outbox?.recognize(expenses)
+                forgetUnsentNets()
             }
         }
     }
