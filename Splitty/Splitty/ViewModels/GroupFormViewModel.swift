@@ -19,15 +19,18 @@ class GroupFormViewModel: ObservableObject {
     private let savedCurrency: Currency
     /// The values the form opened with, so saving sends only what changed.
     private let saved: GroupEdit
-    /// Keeps an edit made without a network. Creating a group is always online.
+    /// Keeps what is saved without a network.
     private let outbox: Outbox?
+    /// Who a new group starts with.
+    private let currentUser: @MainActor () -> User?
     
     init(
         existingGroupId: Int? = nil,
         outbox: Outbox? = nil,
         name: String = "",
         description: String = "",
-        currency: Currency = .preferred()
+        currency: Currency = .preferred(),
+        currentUser: @escaping @MainActor () -> User? = { AuthenticationManager.shared.currentUser }
     ) {
         self.existingGroupId = existingGroupId
         self.name = name
@@ -36,6 +39,7 @@ class GroupFormViewModel: ObservableObject {
         self.savedCurrency = currency
         self.saved = GroupEdit(name: name, description: description, currency: currency)
         self.outbox = outbox
+        self.currentUser = currentUser
     }
     
     var isEditing: Bool { existingGroupId != nil }
@@ -50,7 +54,8 @@ class GroupFormViewModel: ObservableObject {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSaving
     }
     
-    /// Returns the saved group id on success, nil on failure.
+    /// Returns the saved group id on success, nil on failure. The id of a new group the server
+    /// has not answered for is a local one.
     func save() async -> Int? {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { return nil }
@@ -74,6 +79,10 @@ class GroupFormViewModel: ObservableObject {
                     currency: changesCurrency ? currency : nil
                 )
                 return group.id
+            } else if let outbox, let user = currentUser() {
+                let details = GroupEdit(name: trimmedName, description: trimmedDescription.isEmpty ? nil : trimmedDescription,
+                                        currency: currency)
+                return try await outbox.createGroup(details, by: user)
             } else {
                 let group = try await GroupService.shared.createGroup(
                     name: trimmedName,

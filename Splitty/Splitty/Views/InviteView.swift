@@ -5,6 +5,8 @@ struct InviteView: View {
     let groupId: Int
     let groupName: String
     var isReview = false
+    /// Sends the group first when it was made on this device and is not on the server yet.
+    var outbox: Outbox? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var state = CreationState.idle
@@ -114,6 +116,17 @@ struct InviteView: View {
         state = .loading
 
         do {
+            var groupId = groupId
+            if let outbox {
+                guard let id = await outbox.serverId(ofGroup: groupId) else {
+                    state = .failed(outbox.isOnline
+                        ? LoadFailure(message: L10n.Invite.groupNotSent)
+                        : LoadFailure(APIError.networkError(URLError(.notConnectedToInternet)),
+                                      needsConnection: L10n.NeedsConnection.createInvite))
+                    return
+                }
+                groupId = id
+            }
             let invite = try await GroupService.shared.createInvite(groupId: groupId)
             state = .created(code: invite.code)
         } catch is CancellationError {

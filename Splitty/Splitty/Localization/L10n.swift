@@ -374,6 +374,12 @@ enum L10n {
             )
         }
         static var deleteConfirm: String { text("leave.delete_confirm", default: "Leave and delete") }
+        static var unsentMessage: String {
+            text(
+                "leave.unsent_message",
+                default: "This group was never sent to Splitty. It and everything you added to it are deleted from this iPhone."
+            )
+        }
         static func title(_ group: String) -> String {
             format("leave.title", default: "Leave %@?", group)
         }
@@ -819,6 +825,9 @@ enum L10n {
         static var codeHint: String {
             text("invite.code_hint", default: "Submits automatically after six characters")
         }
+        static var groupNotSent: String {
+            text("invite.group_not_sent", default: "This group has not been sent to Splitty yet. You can invite people once it has.")
+        }
         static var a11yEmpty: String { text("invite.a11y_empty", default: "Empty") }
         static func a11yValue(_ characters: String, _ entered: Int, _ length: Int) -> String {
             format(
@@ -884,6 +893,10 @@ enum L10n {
         static var problemCurrency: String {
             text("sync.problem_currency", default: "The group's currency changed. Amounts are not converted.")
         }
+        static var problemRepeatStart: String {
+            text("sync.problem_repeat_start", default: "This expense started repeating too long ago. Choose a new start date.")
+        }
+        static var startToday: String { text("sync.start_today", default: "Start today") }
         static func theirVersion(_ description: String, _ amount: String) -> String {
             format("sync.their_version", default: "Now on the server: %1$@, %2$@", description, amount)
         }

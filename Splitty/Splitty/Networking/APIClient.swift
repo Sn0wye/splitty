@@ -148,8 +148,16 @@ final class APIClient: Sendable {
         return try await request(endpoint: "/group/\(id)")
     }
     
-    func createGroup(name: String, description: String?, currency: Currency) async throws -> GroupMutationResponse {
+    /// `clientId` makes a resend safe: the server answers a create it already stored with
+    /// that group.
+    func createGroup(
+        name: String,
+        description: String?,
+        currency: Currency,
+        clientId: UUID? = nil
+    ) async throws -> GroupMutationResponse {
         var body: [String: Any] = ["name": name, "currency": currency.code]
+        if let clientId { body["clientId"] = clientId.uuidString }
         if let description = description { body["description"] = description }
         return try await request(endpoint: "/group", method: .POST, body: body)
     }
@@ -182,6 +190,7 @@ enum APIErrorCode: String {
     case versionConflict = "version_conflict"
     case settlementExceedsCap = "settlement_exceeds_cap"
     case currencyChanged = "currency_changed"
+    case repeatStartsTooEarly = "repeat_starts_too_early"
 }
 
 enum APIError: Error, LocalizedError {
@@ -211,6 +220,7 @@ enum APIError: Error, LocalizedError {
     /// raw `localizedDescription`.
     var displayMessage: String {
         switch self {
+        case .refused(_, .repeatStartsTooEarly, _): return L10n.Sync.problemRepeatStart
         case .httpError(_, .some(let message)), .refused(_, _, .some(let message)),
              .versionConflict(_, .some(let message)), .settlementExceedsCap(_, .some(let message)): return message
         case .versionConflict(_, nil): return L10n.Errors.changedElsewhere
@@ -351,6 +361,9 @@ struct GroupBalanceSummary: Codable {
     let simplifiedDebts: [SimplifiedDebt]
     /// A display hint only: true while a recomputation is queued or in flight.
     let balancesPending: Bool
+
+    /// Nobody owes anybody, as in a group nothing was ever sent to.
+    static let settled = GroupBalanceSummary(simplifiedDebts: [], balancesPending: false)
 }
 
 struct SimplifiedDebt: Codable {

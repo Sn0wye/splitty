@@ -20,8 +20,15 @@ class GroupService {
         return try await APIClient.shared.getGroup(id: id)
     }
     
-    func createGroup(name: String, description: String?, currency: Currency) async throws -> GroupMutationResponse {
-        return try await APIClient.shared.createGroup(name: name, description: description, currency: currency)
+    func createGroup(
+        name: String,
+        description: String?,
+        currency: Currency,
+        clientId: UUID? = nil
+    ) async throws -> GroupMutationResponse {
+        return try await APIClient.shared.createGroup(
+            name: name, description: description, currency: currency, clientId: clientId
+        )
     }
     
     func updateGroup(

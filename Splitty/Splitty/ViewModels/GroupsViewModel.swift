@@ -25,9 +25,15 @@ struct OverallSummary: Equatable {
 class GroupsViewModel: ObservableObject {
     /// The groups as last read. `groups` is what the list shows.
     @Published private var readGroups: [Group] = []
-    /// The groups with this device's unsent changes to them, without the ones being left.
+    /// The groups with this device's unsent changes to them and the ones it has not sent yet,
+    /// without the ones being left.
     var groups: [Group] {
-        get { outbox?.shown(readGroups) ?? readGroups }
+        get {
+            guard let outbox else { return readGroups }
+            let shown = outbox.shown(readGroups)
+            guard outbox.writes.contains(where: { $0.newGroup != nil }) else { return shown }
+            return Group.recentFirst(shown, recentlyOpened: recentlyOpened)
+        }
         set { readGroups = newValue }
     }
     /// Set only while there is no list to show; stays up during a retry, whose button spins.
@@ -43,8 +49,10 @@ class GroupsViewModel: ObservableObject {
 
     private var outbox: Outbox?
     private var outboxEvents: AnyCancellable?
-    /// Changes to a group the server confirmed while a read was out, whose answer may predate them.
-    private var confirmedSinceRead: [PendingWrite] = []
+    /// The groups opened this launch, newest first, as of the last load.
+    private var recentlyOpened: [Int] = []
+    /// What the server confirmed while a read was out, whose answer may predate it.
+    private var confirmedSinceRead: [([Group]) -> [Group]] = []
 
     init(fetchGroups: @escaping () async throws -> [Group] = { try await GroupService.shared.getGroups() }) {
         self.fetchGroups = fetchGroups
@@ -101,20 +109,30 @@ class GroupsViewModel: ObservableObject {
         guard let outbox, self.outbox !== outbox else { return }
         self.outbox = outbox
         outboxEvents = outbox.events.sink { [weak self] event in
-            guard let self, case .confirmed(let write, _) = event, write.changes.isEmpty else { return }
-            confirmedSinceRead.append(write)
-            readGroups = Self.applying(write, to: readGroups)
+            guard let self, let change = Self.change(by: event) else { return }
+            confirmedSinceRead.append(change)
+            readGroups = change(readGroups)
         }
     }
 
-    private func confirmedSinceReadApplied(to groups: [Group]) -> [Group] {
-        confirmedSinceRead.reduce(groups) { Self.applying($1, to: $0) }
-    }
-
-    private static func applying(_ write: PendingWrite, to groups: [Group]) -> [Group] {
-        write.isLeave ? groups.filter { $0.id != write.groupId } : groups.map(write.applied(to:))
+    /// What `event` does to the list, if anything.
+    private static func change(by event: OutboxEvent) -> (([Group]) -> [Group])? {
+        switch event {
+        case .confirmed(let write, _) where write.isLeave:
+            { $0.filter { $0.id != write.groupId } }
+        case .confirmed(let write, _) where write.changes.isEmpty:
+            { $0.map(write.applied(to:)) }
+        case .groupCreated(_, let group):
+            { groups in groups.contains { $0.id == group.id } ? groups : groups + [group] }
+        default:
+            nil
+        }
     }
     
+    private func confirmedSinceRead(appliedTo groups: [Group]) -> [Group] {
+        confirmedSinceRead.reduce(groups) { $1($0) }
+    }
+
     /// Most recently active first (`Group.recentFirst`). `recentlyOpened` is the session
     /// store's groups opened this launch, newest first.
     ///
@@ -125,7 +143,8 @@ class GroupsViewModel: ObservableObject {
             groups = Group.recentFirst(PerformanceScenarios.groups, recentlyOpened: recentlyOpened)
             return
         }
-        if groups.isEmpty, let saved = cache?.groups {
+        self.recentlyOpened = recentlyOpened
+        if readGroups.isEmpty, let saved = cache?.groups {
             groups = Group.recentFirst(saved.groups, recentlyOpened: recentlyOpened)
             shownCopySavedAt = saved.savedAt
         }
@@ -133,7 +152,7 @@ class GroupsViewModel: ObservableObject {
         defer { isLoading = false }
         confirmedSinceRead = []
         do {
-            let loaded = confirmedSinceReadApplied(to: try await fetchGroups())
+            let loaded = confirmedSinceRead(appliedTo: try await fetchGroups())
             groups = Group.recentFirst(loaded, recentlyOpened: recentlyOpened)
             failure = nil
             savedAt = nil
@@ -159,7 +178,9 @@ class GroupsViewModel: ObservableObject {
         prefetchTask = Task {
             for group in groups {
                 if Task.isCancelled { return }
-                if let saved = cache.snapshot(groupId: group.id), saved.savedAt > Date().addingTimeInterval(-3600) {
+                if let saved = cache.snapshot(groupId: group.id), saved.savedAt > Date().addingTimeInterval(-3600),
+                   // A group made here is saved empty when it is created; its expenses follow.
+                   !saved.expenses.isEmpty || group.lastActivityAt == nil {
                     continue
                 }
                 guard let expenses = try? await ExpenseService.shared.getExpenses(groupId: group.id) else { return }

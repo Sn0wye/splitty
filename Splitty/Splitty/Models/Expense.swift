@@ -68,7 +68,8 @@ enum ExpenseScope: String {
 // MARK: - Expense Model
 struct Expense: Codable, Identifiable, Equatable {
     let id: Int
-    let groupId: Int
+    /// Negative while the group exists only on this device, like the group's own id.
+    var groupId: Int
     let paidBy: Int
     let amount: Double
     let description: String

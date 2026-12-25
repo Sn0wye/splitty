@@ -268,6 +268,17 @@ struct PlansSnapshot: Codable, Equatable {
     static func key(groupId: Int) -> String { "plans.\(groupId)" }
 }
 
+/// The ids this device has given out. A local id is never used twice, for a group or a row, so
+/// one kept somewhere from an earlier launch can only mean what it meant then.
+struct LocalIds: Codable, Equatable {
+    /// The next one. Far from the ids a session gives its own pending payments.
+    var next = -1_000_000
+    /// The id the server gave each group created here, by its local id.
+    var groups: [Int: Int] = [:]
+
+    static let key = "local-ids"
+}
+
 /// The groups list as this device last read it.
 struct GroupsSnapshot: Codable {
     var groups: [Group]

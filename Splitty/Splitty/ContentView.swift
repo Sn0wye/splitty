@@ -30,7 +30,7 @@ struct ContentView: View {
         .sheet(item: $addDestination) { destination in
             switch destination {
             case .createGroup:
-                GroupFormSheet { groupId in
+                GroupFormSheet(outbox: appState.groupSessions.outbox) { groupId in
                     appState.openGroup(groupId)
                 }
             case .expense(let group):

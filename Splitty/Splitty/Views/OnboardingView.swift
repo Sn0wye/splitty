@@ -11,6 +11,8 @@ struct OnboardingView: View {
     }
 
     let onFinish: (Int?) -> Void
+    /// Keeps the group made here when there is no network.
+    private let outbox: Outbox?
     private let isReview: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -21,10 +23,12 @@ struct OnboardingView: View {
     init(
         isReview: Bool = false,
         startsWithChoices: Bool = false,
+        outbox: Outbox? = nil,
         onFinish: @escaping (Int?) -> Void
     ) {
         self.isReview = isReview
         self.onFinish = onFinish
+        self.outbox = outbox
         _showingChoices = State(initialValue: startsWithChoices)
         _illustrationStep = State(initialValue: startsWithChoices ? 2 : 0)
     }
@@ -72,7 +76,7 @@ struct OnboardingView: View {
         .sheet(item: $setupSheet) { sheet in
             switch sheet {
             case .create:
-                GroupFormSheet(isReview: isReview) { onFinish($0) }
+                GroupFormSheet(outbox: outbox, isReview: isReview) { onFinish($0) }
             case .join:
                 JoinGroupSheet(isReview: isReview) { onFinish($0.id) }
             }

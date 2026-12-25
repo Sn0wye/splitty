@@ -70,7 +70,7 @@ final class AppState: ObservableObject {
     @Published private(set) var exitedGroupId: Int?
     let groupSessions: GroupSessionStore
     private var sessionChanges: AnyCancellable?
-    private var confirmedLeaves: AnyCancellable?
+    private var goneGroups: AnyCancellable?
 
     var signedInUserId: Int? { groupSessions.signedInUserId }
     var currentGroupId: Int? { groupSessions.currentGroupId }
@@ -80,10 +80,15 @@ final class AppState: ObservableObject {
         sessionChanges = self.groupSessions.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
-        // A leave sent from Unsent changes, or on its own later, can land while the group is open.
-        confirmedLeaves = self.groupSessions.outbox?.events.sink { [weak self] event in
-            guard let self, case .confirmed(let write, _) = event, write.isLeave,
-                  let id = write.groupId, groupsPath.contains(id) else { return }
+        // A leave sent from Unsent changes, or on its own later, can land while the group is
+        // open, and so can discarding a group the server refused to create.
+        goneGroups = self.groupSessions.outbox?.events.sink { [weak self] event in
+            let gone: PendingWrite? = switch event {
+            case .confirmed(let write, _) where write.isLeave: write
+            case .dropped(let write) where write.newGroup != nil: write
+            default: nil
+            }
+            guard let self, let id = gone?.groupId, groupsPath.contains(where: { self.currentId($0) == id }) else { return }
             exitGroup(id)
         }
     }
@@ -94,6 +99,10 @@ final class AppState: ObservableObject {
         showGroupList()
     }
 
+    private func currentId(_ groupId: Int) -> Int { groupSessions.outbox?.currentId(groupId) ?? groupId }
+
+    /// A group made on this device keeps the id it was opened under on the path: a new one
+    /// would push the same screen again. `groupSessions` follows it to the server's.
     func openGroup(_ id: Int, seed: Group? = nil) {
         groupNotice = nil
         exitedGroupId = nil
@@ -131,13 +140,14 @@ final class AppState: ObservableObject {
             return .resolve(groups: [group], currentGroupId: currentGroupId)
         }
         let saved = groupSessions.outbox?.cache?.groups?.groups ?? []
+        let hasSaved = groupSessions.outbox?.shown(saved).isEmpty == false
         var groups: [Group]
-        if groupSessions.outbox?.isOnline == false, !saved.isEmpty {
+        if groupSessions.outbox?.isOnline == false, hasSaved {
             groups = saved
         } else {
             do {
                 groups = try await fetchGroups()
-            } catch where !saved.isEmpty && !error.isCancellation {
+            } catch where hasSaved && !error.isCancellation {
                 groups = saved
             }
         }

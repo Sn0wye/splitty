@@ -43,8 +43,30 @@ final class GroupSessionStore: ObservableObject {
     /// Leaving is done once the server says so: only then is what this device kept for the
     /// group deleted.
     private func handle(_ event: OutboxEvent) {
-        if case .confirmed(let write, _) = event, write.isLeave, let groupId = write.groupId { remove(groupId) }
+        switch event {
+        case .confirmed(let write, _) where write.isLeave:
+            if let groupId = write.groupId { remove(groupId) }
+        case .groupCreated(let write, let group):
+            if let localId = write.groupId { move(localId, to: group) }
+        default:
+            break
+        }
     }
+
+    /// Files a group made here under the id the server gave it. Its session stays the same
+    /// one, so whatever is open on it stays open.
+    private func move(_ localId: Int, to group: Group) {
+        guard let session = sessions.removeValue(forKey: localId) else { return }
+        observations[group.id] = observations.removeValue(forKey: localId)
+        sessions.updateValue(session, forKey: group.id)?.discard()
+        recentGroupIds.removeAll { $0 == group.id }
+        recentGroupIds = recentGroupIds.map { $0 == localId ? group.id : $0 }
+        session.adopt(group)
+        persistCurrentGroup()
+    }
+
+    /// Screens opened on a group made here may still hold the id it had then.
+    private func currentId(_ groupId: Int) -> Int { outbox?.currentId(groupId) ?? groupId }
 
     private static func currentGroupKey(userId: Int) -> String { "currentGroupId.\(userId)" }
 
@@ -54,18 +76,20 @@ final class GroupSessionStore: ObservableObject {
         signedInUserId = userId
         outbox?.setUser(userId)
         if let userId,
-           let groupId = defaults.object(forKey: Self.currentGroupKey(userId: userId)) as? Int {
+           let groupId = (defaults.object(forKey: Self.currentGroupKey(userId: userId)) as? Int).map(currentId),
+           // A group made here and dropped since.
+           groupId >= 0 || outbox?.unsentGroup(groupId) != nil {
             open(groupId).appear()
         }
     }
 
-    func session(for groupId: Int) -> GroupSession? { sessions[groupId] }
+    func session(for groupId: Int) -> GroupSession? { sessions[currentId(groupId)] }
 
     /// Groups opened this launch, newest first. Only the cached sessions are remembered.
     var recentlyOpenedGroupIds: [Int] { recentGroupIds.reversed() }
 
     func liveBalance(for groupId: Int) -> GroupLiveBalance? {
-        guard let session = sessions[groupId], let cents = session.netBalanceCents else { return nil }
+        guard let session = session(for: groupId), let cents = session.netBalanceCents else { return nil }
         return GroupLiveBalance(netBalanceCents: cents, balancesPending: session.balancesPending)
     }
 
@@ -78,6 +102,7 @@ final class GroupSessionStore: ObservableObject {
 
     @discardableResult
     func open(_ groupId: Int, seed: Group? = nil) -> GroupSession {
+        let groupId = currentId(groupId)
         if let session = sessions[groupId] {
             recentGroupIds.removeAll { $0 == groupId }
             recentGroupIds.append(groupId)
@@ -111,6 +136,7 @@ final class GroupSessionStore: ObservableObject {
     /// this device goes too, unless there are unsent writes to it: those are the member's to
     /// send or discard (Unsent changes), and are shown from that copy.
     func remove(_ groupId: Int) {
+        let groupId = currentId(groupId)
         if outbox?.writes(for: groupId).isEmpty != false { outbox?.cache?.remove(groupId: groupId) }
         observations.removeValue(forKey: groupId)
         sessions.removeValue(forKey: groupId)?.discard()
@@ -130,12 +156,12 @@ final class GroupSessionStore: ObservableObject {
     }
 
     func report(_ write: GroupMoneyWrite, groupId: Int) {
-        sessions[groupId]?.report(write)
+        session(for: groupId)?.report(write)
     }
 
     /// Detail screens only open inside a live session, so a missing one is an eviction
     /// race rather than a row the server has already lost.
     func delete(_ row: Expense, scope: ExpenseScope? = nil, groupId: Int) -> Task<GroupDeleteOutcome, Never> {
-        sessions[groupId]?.delete(row, scope: scope) ?? Task { .failed(L10n.Errors.generic) }
+        session(for: groupId)?.delete(row, scope: scope) ?? Task { .failed(L10n.Errors.generic) }
     }
 }

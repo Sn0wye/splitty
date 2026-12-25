@@ -8,20 +8,24 @@
 import Foundation
 
 // MARK: - Group Model
-struct Group: Codable, Identifiable {
-    let id: Int
-    let name: String
-    let description: String?
+struct Group: Codable, Identifiable, Equatable {
+    /// Negative while the group exists only on this device (`Outbox.makeLocalId`).
+    var id: Int
+    var name: String
+    var description: String?
     /// The currency of every amount in the group (ADR 0007).
     var currency: Currency = .usd
     @DecodedCents var netBalanceCents: Int
     let createdAt: String
-    let members: [GroupMember]
+    var members: [GroupMember]
     /// The newest row's `date ?? createdAt`, as the API serialized it. Nil without rows.
     var lastActivityAt: String? = nil
+    /// The id the device that created the group sent it under. Nil for a group created
+    /// without one. It tells the group this device is still sending from any other (ADR 0008).
+    var clientId: UUID? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, description, currency, createdAt, members, lastActivityAt
+        case id, name, description, currency, createdAt, members, lastActivityAt, clientId
         case netBalanceCents = "netBalance"
     }
 }
@@ -41,6 +45,7 @@ extension Group {
         createdAt = try container.decode(String.self, forKey: .createdAt)
         members = try container.decode([GroupMember].self, forKey: .members)
         lastActivityAt = try container.decodeIfPresent(String.self, forKey: .lastActivityAt)
+        clientId = try? container.decodeIfPresent(UUID.self, forKey: .clientId)
     }
 }
 

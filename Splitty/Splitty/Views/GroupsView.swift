@@ -45,6 +45,9 @@ struct GroupsView: View {
                         LoadFailureView(failure: failure, title: L10n.Groups.loadFailed) {
                             await reloadGroups()
                         }
+                        // A group can be made without a network, so not reaching the list is
+                        // no reason to have none.
+                        groupActions
                     } else if !viewModel.isLoading && viewModel.groups.isEmpty {
                         GroupsEmptyState(
                             onCreate: { showingCreateSheet = true },
@@ -148,18 +151,17 @@ struct GroupsView: View {
             .sheet(isPresented: $showingUnsentChanges) {
                 if let outbox = appState.groupSessions.outbox {
                     PendingChangesSheet(outbox: outbox) { id in
-                        viewModel.group(id) ?? outbox.cache?.group(id)
+                        outbox.unsentGroup(id) ?? viewModel.group(id) ?? outbox.cache?.group(id)
                     } report: { write, groupId in
                         appState.groupSessions.report(write, groupId: groupId)
                     }
                 }
             }
             .sheet(isPresented: $showingCreateSheet) {
-                GroupFormSheet(isReview: isReview) { groupId in
-                    Task {
-                        await reloadGroups()
-                        appState.openGroup(groupId)
-                    }
+                GroupFormSheet(outbox: isReview ? nil : appState.groupSessions.outbox, isReview: isReview) { groupId in
+                    // Everything there is to a new group is on this device already.
+                    appState.openGroup(groupId)
+                    Task { await reloadGroups() }
                 }
             }
             .sheet(isPresented: $showingJoinSheet) {

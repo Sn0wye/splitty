@@ -14,7 +14,7 @@ struct SettleDraft: Codable, Equatable {
 /// An edit of a payment. Only its amount and date may change, never the two sides. Every
 /// nil field is left unchanged.
 struct SettlementUpdateRequest: Codable, Equatable {
-    let groupId: Int
+    var groupId: Int
     let expenseId: Int
     var amountCents: Int? = nil
     var date: Date? = nil
@@ -83,8 +83,9 @@ struct ProfileEdit: Codable, Equatable {
 /// new properties optional: `LocalStore` drops a write it cannot decode.
 struct PendingWrite: Codable, Identifiable, Equatable {
     let id: UUID
-    /// Nil for a change to the member's own profile, which belongs to no group.
-    let groupId: Int?
+    /// Nil for a change to the member's own profile, which belongs to no group. Negative while
+    /// the group's own create is still in the queue.
+    var groupId: Int?
     var action: Action
     /// Set when the server refused the write in a way only the member can resolve. A write
     /// with a problem is not sent again until it is resolved.
@@ -117,6 +118,9 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         case leaveGroup(name: String)
         case removeMember(GroupMember)
         case editProfile(ProfileEdit)
+        /// A new group. `group` is what this device shows until the server answers, under a
+        /// negative id; its name, description and currency are what is sent.
+        case createGroup(Group)
     }
 
     enum Problem: Codable, Equatable {
@@ -132,6 +136,8 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         case refused(message: String)
         /// The member leaving or being removed has a balance in the group.
         case outstandingBalance
+        /// A repeating expense that starts too long ago for the server to add its repeats.
+        case repeatStartsTooEarly
     }
 
     /// One row a write changes: as it was, nil when the write adds it, and as the timeline
@@ -154,7 +160,7 @@ struct PendingWrite: Codable, Identifiable, Equatable {
             [RowChange(before: base, after: row)] + later.map { RowChange(before: $0.base, after: $0.row) }
         case .deleteFollowing(let base, let later):
             ([base] + later).map { RowChange(before: $0, after: nil) }
-        case .editGroup, .leaveGroup, .removeMember, .editProfile:
+        case .createGroup, .editGroup, .leaveGroup, .removeMember, .editProfile:
             []
         }
     }
@@ -166,7 +172,7 @@ struct PendingWrite: Codable, Identifiable, Equatable {
         case .createExpense(_, let row), .editExpense(_, _, let row), .settle(_, let row),
              .editSettlement(_, _, let row), .editFollowing(_, _, let row, _): row
         case .deleteExpense(let base), .deleteSettlement(let base), .deleteFollowing(let base, _): base
-        case .editGroup, .leaveGroup, .removeMember, .editProfile: nil
+        case .createGroup, .editGroup, .leaveGroup, .removeMember, .editProfile: nil
         }
     }
 
@@ -188,6 +194,9 @@ struct PendingWrite: Codable, Identifiable, Equatable {
     }
 
     var isLeave: Bool { if case .leaveGroup = action { true } else { false } }
+
+    /// The group this write creates, as this device shows it. Nil for any other write.
+    var newGroup: Group? { if case .createGroup(let group) = action { group } else { nil } }
 
     var profileEdit: ProfileEdit? { if case .editProfile(let edit) = action { edit } else { nil } }
 
@@ -254,32 +263,21 @@ extension PendingWrite {
     /// (`Outbox.isLeaving`).
     func applied(to group: Group) -> Group {
         guard group.id == groupId else { return group }
+        var group = group
         switch action {
-        case .editGroup(let edit, _):
-            return Group(
-                id: group.id,
-                name: edit.name ?? group.name,
-                description: edit.description ?? group.description,
-                currency: edit.currency ?? group.currency,
-                netBalanceCents: group.netBalanceCents,
-                createdAt: group.createdAt,
-                members: group.members,
-                lastActivityAt: group.lastActivityAt
-            )
-        case .removeMember(let member):
-            return Group(
-                id: group.id,
-                name: group.name,
-                description: group.description,
-                currency: group.currency,
-                netBalanceCents: group.netBalanceCents,
-                createdAt: group.createdAt,
-                members: group.members.filter { $0.userId != member.userId },
-                lastActivityAt: group.lastActivityAt
-            )
-        default:
-            return group
+        case .editGroup(let edit, _): group.apply(edit)
+        case .removeMember(let member): group.members.removeAll { $0.userId == member.userId }
+        default: break
         }
+        return group
+    }
+}
+
+extension Group {
+    mutating func apply(_ edit: GroupEdit) {
+        name = edit.name ?? name
+        description = edit.description ?? description
+        currency = edit.currency ?? currency
     }
 }
 
@@ -479,20 +477,24 @@ extension PendingWrite {
             rebuilt.action = .editFollowing(request, base: base, row: edited.row, later: edited.later)
         case .deleteFollowing(let base, let later):
             rebuilt.action = .deleteFollowing(base: rows[base.id] ?? base, later: later.map { rows[$0.id] ?? $0 })
-        case .editGroup, .leaveGroup, .removeMember, .editProfile:
+        case .createGroup, .editGroup, .leaveGroup, .removeMember, .editProfile:
             break
         }
         return rebuilt
     }
 
     /// This write, made on a row that existed only on this device, for the row the server
-    /// stored for it.
+    /// stored for it. `stored` carries what the writes ahead of this one do to it.
     func retargeted(from localId: Int, to stored: Expense) -> PendingWrite {
         guard row?.id == localId else { return self }
         var retargeted = self
         switch action {
         case .editExpense(let request, _, let row):
             retargeted.action = .editExpense(request.addressed(to: stored.id), base: stored, row: row)
+        case .editFollowing(let request, _, let row, let later):
+            retargeted.action = .editFollowing(request.addressed(to: stored.id), base: stored, row: row, later: later)
+        case .deleteFollowing(_, let later):
+            retargeted.action = .deleteFollowing(base: stored, later: later)
         case .editSettlement(let request, _, let row):
             retargeted.action = .editSettlement(request.addressed(to: stored.id), base: stored, row: row)
         case .deleteExpense:
@@ -536,10 +538,49 @@ extension PendingWrite {
             })
         case .deleteFollowing(let base, let later):
             counted.action = .deleteFollowing(base: raised(base), later: later.map(raised))
-        case .editGroup, .leaveGroup, .removeMember, .editProfile:
+        case .createGroup, .editGroup, .leaveGroup, .removeMember, .editProfile:
             break
         }
         return counted
+    }
+
+    /// This write, made in a group that existed only on this device, for the group the server
+    /// stored as `groupId`: every group id it carries, its rows' included.
+    func moved(toGroup groupId: Int) -> PendingWrite {
+        func here(_ row: Expense) -> Expense {
+            var row = row
+            row.groupId = groupId
+            return row
+        }
+        var moved = self
+        moved.groupId = groupId
+        switch action {
+        case .createExpense(var request, let row):
+            request.groupId = groupId
+            moved.action = .createExpense(request, row: here(row))
+        case .editExpense(var request, let base, let row):
+            request.groupId = groupId
+            moved.action = .editExpense(request, base: here(base), row: here(row))
+        case .editFollowing(var request, let base, let row, let later):
+            request.groupId = groupId
+            moved.action = .editFollowing(request, base: here(base), row: here(row), later: later.map {
+                FollowingRow(base: here($0.base), row: $0.row.map(here))
+            })
+        case .editSettlement(var request, let base, let row):
+            request.groupId = groupId
+            moved.action = .editSettlement(request, base: here(base), row: here(row))
+        case .settle(let draft, let row):
+            moved.action = .settle(draft, row: here(row))
+        case .deleteExpense(let base):
+            moved.action = .deleteExpense(base: here(base))
+        case .deleteSettlement(let base):
+            moved.action = .deleteSettlement(base: here(base))
+        case .deleteFollowing(let base, let later):
+            moved.action = .deleteFollowing(base: here(base), later: later.map(here))
+        case .createGroup, .editGroup, .leaveGroup, .removeMember, .editProfile:
+            break
+        }
+        return moved
     }
 }
 
@@ -567,15 +608,17 @@ enum PendingRows {
         return fallback ?? User(id: userId, name: "", email: "", createdAt: timestamp, updatedAt: timestamp)
     }
 
+    /// `recurringId` is the local id of the recurring expense `request` starts, if it repeats.
     static func expense(
         from request: NewExpenseRequest,
         id: Int,
         clientId: UUID,
+        recurringId: Int? = nil,
         members: [GroupMember],
         now: Date = Date()
     ) -> Expense {
         let timestamp = ExpenseService.timestamp(from: now)
-        return Expense(
+        let row = Expense(
             id: id,
             groupId: request.groupId,
             paidBy: request.paidBy,
@@ -591,6 +634,8 @@ enum PendingRows {
             splits: splits(request.splits, expenseId: id, members: members, existing: [], timestamp: timestamp),
             clientId: clientId
         )
+        guard let repeats = request.repeats, let recurringId else { return row }
+        return RecurringProjection.starting(row, repeating: repeats, as: recurringId)
     }
 
     /// `base` with the fields `request` sends replaced. Members not in `members` keep the

@@ -15,6 +15,8 @@ struct OutboxTransport {
     /// The group's rows as they are now, read when a write met a newer row it was not told
     /// about, or one that is gone or no longer repeats.
     var expenses: (_ groupId: Int) async throws -> [Expense]
+    /// Creates `group` under `clientId`, or answers with the one already stored under it.
+    var createGroup: (_ group: Group, _ clientId: UUID) async throws -> GroupMutationResponse
     /// Answers with the group's details as stored.
     var updateGroup: (_ groupId: Int, _ edit: GroupEdit) async throws -> GroupMutationResponse
     var leave: (_ groupId: Int) async throws -> Void
@@ -43,6 +45,11 @@ struct OutboxTransport {
             try await ExpenseService.shared.deleteExpense(groupId: $0, expenseId: $1, scope: .following)
         },
         expenses: { try await ExpenseService.shared.getExpenses(groupId: $0) },
+        createGroup: { group, clientId in
+            try await GroupService.shared.createGroup(
+                name: group.name, description: group.description, currency: group.currency, clientId: clientId
+            )
+        },
         updateGroup: { groupId, edit in
             try await GroupService.shared.updateGroup(
                 id: groupId, name: edit.name, description: edit.description, currency: edit.currency
@@ -58,6 +65,9 @@ struct OutboxTransport {
 enum OutboxEvent {
     /// The server applied it. `row` is the stored row for a create, an edit or a settlement.
     case confirmed(PendingWrite, row: Expense?)
+    /// The server created the group `PendingWrite` made. `group` is it under its real id, which
+    /// every write still queued for it already has.
+    case groupCreated(PendingWrite, group: Group)
     /// It will never be sent: the member discarded it, or the server refused it on its first
     /// send and the screen that made it showed why.
     case dropped(PendingWrite)
@@ -68,7 +78,7 @@ enum OutboxEvent {
 extension OutboxEvent {
     var write: PendingWrite {
         switch self {
-        case .confirmed(let write, _), .dropped(let write), .changed(let write): write
+        case .confirmed(let write, _), .groupCreated(let write, _), .dropped(let write), .changed(let write): write
         }
     }
 }
@@ -113,11 +123,13 @@ final class Outbox: ObservableObject {
     /// Writes that failed on their own and wait for `setAsideTask` without holding up the rest.
     private var setAside: Set<UUID> = []
     private var setAsideTask: Task<Void, Never>?
-    private var waiters: [UUID: CheckedContinuation<SubmitResult, Never>] = [:]
+    private var waiters: [UUID: [CheckedContinuation<SubmitResult, Never>]] = [:]
     /// Writes whose first send a screen is waiting on: a refusal drops them and is shown
     /// there instead of being kept as a problem.
     private var submitted: Set<UUID> = []
-    private var nextLocalId = -1_000_000
+    private var localIds = LocalIds()
+    /// The server's id for each row created here this launch, by its local id.
+    private var rowIds: [Int: Int] = [:]
 
     static let retryDelays: [Duration] = [.seconds(2), .seconds(5), .seconds(15), .seconds(30), .seconds(60), .seconds(300)]
 
@@ -149,7 +161,10 @@ final class Outbox: ObservableObject {
         sendingId = nil
         self.userId = userId
         writes = userId.map(store.pendingWrites(user:)) ?? []
-        nextLocalId = min(-1_000_000, (writes.compactMap(\.row?.id).min() ?? 0) - 1)
+        localIds = userId.flatMap { store.value(LocalIds.self, user: $0, key: LocalIds.key) } ?? LocalIds()
+        // Rows queued before the ids were kept.
+        localIds.next = min(localIds.next, (writes.compactMap(\.row?.id).min() ?? 0) - 1)
+        rowIds = [:]
         dropUnusedPhotos()
         drain()
     }
@@ -188,10 +203,31 @@ final class Outbox: ObservableObject {
         writes.reduce(group) { $1.problem == nil ? $1.applied(to: $0) : $0 }
     }
 
-    /// `groups` as this device shows them: with its unsent changes, without the ones left.
+    /// `groups`, as the server lists them, the way this device shows them: with its unsent
+    /// changes and the groups it has not sent yet, without the ones left.
     func shown(_ groups: [Group]) -> [Group] {
-        groups.filter { !isLeaving($0.id) }.map(shown)
+        let creates = writes.filter { $0.newGroup != nil }
+        // One whose answer was lost is listed by the server too. It is this device's until the
+        // resend is answered, since that is where its other changes are.
+        let listed = groups.filter { group in !creates.contains { $0.id == group.clientId } }
+        return (listed + creates.compactMap(\.newGroup)).filter { !isLeaving($0.id) }.map(shown)
     }
+
+    /// The group `groupId` is, while its create is still in the queue.
+    func unsentGroup(_ groupId: Int) -> Group? { create(of: groupId)?.newGroup }
+
+    /// Whether `groupId` has never been sent, so dropping it here is all it takes to be rid of it.
+    func isOnlyHere(_ groupId: Int) -> Bool {
+        create(of: groupId).map { $0.id != sendingId && !$0.mayBeApplied } ?? false
+    }
+
+    private func create(of groupId: Int) -> PendingWrite? {
+        writes.first { $0.newGroup != nil && $0.groupId == groupId }
+    }
+
+    /// The id a group or a row created here goes by now: the server's once it has one. A
+    /// screen opened before that still holds the local one.
+    func currentId(_ id: Int) -> Int { localIds.groups[id] ?? rowIds[id] ?? id }
 
     /// `user`, the signed-in member, with the name and photo still on this device.
     func shown(_ user: User) -> User {
@@ -214,11 +250,12 @@ final class Outbox: ObservableObject {
         write.problem == nil && heldWrites().contains(write.id)
     }
 
-    /// A negative id for a row that exists only on this device. Far from the ids the session
-    /// gives its own pending payments, so the two never meet.
+    /// A negative id for a group or a row that exists only on this device.
     func makeLocalId() -> Int {
-        defer { nextLocalId -= 1 }
-        return nextLocalId
+        let id = localIds.next
+        localIds.next -= 1
+        if let userId { store.set(localIds, user: userId, key: LocalIds.key) }
+        return id
     }
 
     // MARK: - Writing
@@ -230,23 +267,38 @@ final class Outbox: ObservableObject {
         guard let queued = enqueue(write) else { return .queued }
         guard isOnline, !isHeldByAProblem(queued) else { return .queued }
         submitted.insert(queued.id)
-        let result = await withCheckedContinuation { continuation in
-            waiters[queued.id] = continuation
+        let result = await answer(to: queued.id, timeout: timeout)
+        submitted.remove(queued.id)
+        return result
+    }
+
+    private func answer(to id: UUID, timeout: Duration) async -> SubmitResult {
+        await withCheckedContinuation { continuation in
+            waiters[id, default: []].append(continuation)
             drain()
             Task { [weak self] in
                 try? await Task.sleep(for: timeout)
-                self?.resume(queued.id, with: .queued)
+                self?.resume(id, with: .queued)
             }
         }
-        submitted.remove(queued.id)
-        return result
+    }
+
+    /// The server's id for `groupId`, for what only the server can do with it. Sends a group
+    /// it does not have yet now and waits for the answer. Nil when there is still none.
+    func serverId(ofGroup groupId: Int, timeout: Duration = .seconds(8)) async -> Int? {
+        if let create = create(of: groupId), create.problem == nil, isOnline {
+            resume()
+            _ = await answer(to: create.id, timeout: timeout)
+        }
+        let id = currentId(groupId)
+        return id < 0 ? nil : id
     }
 
     /// Queues `write` and persists the queue. Returns the write that will be sent, or nil
     /// when `write` folded into one already queued (an edit of a row not yet created, say).
     @discardableResult
     func enqueue(_ write: PendingWrite) -> PendingWrite? {
-        let result = merge(write)
+        let result = merge(write.groupId.map { currentId($0) == $0 ? write : write.moved(toGroup: currentId($0)) } ?? write)
         persist()
         drain()
         return result
@@ -267,6 +319,10 @@ final class Outbox: ObservableObject {
     /// Drops a write the member chose not to keep. The write on the wire cannot be recalled.
     func discard(_ id: UUID) {
         guard sendingId != id, let index = writes.firstIndex(where: { $0.id == id }) else { return }
+        if let group = writes[index].newGroup {
+            dropGroup(group.id)
+            return drain()
+        }
         let write = writes.remove(at: index)
         var dropped = [write]
         if write.changes.contains(where: { $0.before == nil }) {
@@ -283,6 +339,14 @@ final class Outbox: ObservableObject {
         for write in dropped { events.send(.dropped(write)) }
         for write in changed { events.send(.changed(write)) }
         drain()
+    }
+
+    /// Drops a group the server does not have, with everything made in it.
+    func dropGroup(_ groupId: Int) {
+        let dropped = writes.filter { $0.groupId == groupId }
+        writes.removeAll { $0.groupId == groupId }
+        persist()
+        for write in dropped { events.send(.dropped(write)) }
     }
 
     /// Later writes were made on the rows `dropped` showed. Redoes them on the rows as they
@@ -401,6 +465,10 @@ final class Outbox: ObservableObject {
     /// One edit of the group's details, the later value of each. A new currency is not moved
     /// ahead of amounts written in the old one.
     private func mergeGroupEdit(_ write: PendingWrite, _ edit: GroupEdit) -> PendingWrite? {
+        if let groupId = write.groupId, isOnlyHere(groupId) {
+            foldEdits(into: groupId, adding: edit)
+            return nil
+        }
         guard let index = writes.lastIndex(where: {
             if case .editGroup = $0.action { $0.groupId == write.groupId } else { false }
         }), writes[index].id != sendingId, case .editGroup(let earlier, let base) = writes[index].action,
@@ -417,6 +485,27 @@ final class Outbox: ObservableObject {
             writes[index].problem = nil
         }
         return nil
+    }
+
+    /// Puts `edit` into the group itself, which goes out as the member has it now. The edits
+    /// waiting behind it come first: they were made while it might have landed already. Every
+    /// amount in it is this member's, so a new currency relabels them all.
+    private func foldEdits(into groupId: Int, adding edit: GroupEdit) {
+        guard let index = writes.firstIndex(where: { $0.newGroup != nil && $0.groupId == groupId }),
+              var group = writes[index].newGroup else { return }
+        writes.removeAll { write in
+            guard write.groupId == groupId, case .editGroup(let earlier, _) = write.action else { return false }
+            group.apply(earlier)
+            return true
+        }
+        group.apply(edit)
+        writes[index].action = .createGroup(group)
+        writes[index].problem = nil
+        for index in writes.indices where writes[index].groupId == groupId && writes[index].currency != nil {
+            writes[index].currency = group.currency
+            if writes[index].problem == .currencyChanged { writes[index].problem = nil }
+        }
+        events.send(.changed(writes[index]))
     }
 
     /// Gives this group's writes in `range` that carry `old` the currency the group has now.
@@ -441,12 +530,21 @@ final class Outbox: ObservableObject {
         // The member still has to choose between their edit and another member's.
         case .conflict, .deletedElsewhere: return nil
         // A corrected write may well be accepted now.
-        case nil, .overCap, .currencyChanged, .refused, .outstandingBalance: break
+        case nil, .overCap, .currencyChanged, .refused, .outstandingBalance, .repeatStartsTooEarly: break
         }
         switch (edit, queued.action) {
         case (.editExpense(let request, _, let row), .createExpense(let create, _)):
+            // An edit of this one alone: the repeats keep what the create says.
+            guard create.repeats == nil else { return nil }
             // Not created yet: the create goes out with the edited values instead.
             return .createExpense(applying(request, to: create), row: row)
+        case (.editFollowing(let request, _, let row, _), .createExpense(let create, let shown)):
+            var merged = applying(request, to: create)
+            merged.repeats = RecurringProjection.repeats(create.repeats, after: request.reach)
+            guard let repeats = merged.repeats, let id = shown.recurringExpenseId else {
+                return .createExpense(merged, row: RecurringProjection.unlinked(row))
+            }
+            return .createExpense(merged, row: RecurringProjection.starting(row, repeating: repeats, as: id))
         case (.editExpense(let request, _, let row), .editExpense(let earlier, let base, _)):
             // One edit against the first base, carrying both edits' fields.
             return .editExpense(combining(earlier, request), base: base, row: row)
@@ -476,6 +574,9 @@ final class Outbox: ObservableObject {
         while let index = writes.lastIndex(where: { $0.touches(row.id) }), writes[index].id != sendingId {
             let queued = writes[index]
             switch queued.action {
+            case .createExpense(let create, _) where create.repeats != nil:
+                // Deleting this one leaves its repeats, so the server has to have both.
+                break
             case .createExpense where !queued.mayBeApplied, .settle where !queued.mayBeApplied:
                 // Never reached the server, so there is nothing to delete there.
                 writes.remove(at: index)
@@ -505,7 +606,15 @@ final class Outbox: ObservableObject {
     /// A "this and following" delete takes the place of the queued edits of the rows it
     /// removes. An edit that moved a row's date stays: the server finds the later expenses by
     /// date, so it has to see the row where the member saw it.
-    private func mergeDeleteFollowing(_ write: PendingWrite, base: Expense, later: [Expense]) -> PendingWrite {
+    private func mergeDeleteFollowing(_ write: PendingWrite, base: Expense, later: [Expense]) -> PendingWrite? {
+        if let create = writes.first(where: { $0.touches(base.id) }), case .createExpense = create.action,
+           create.id != sendingId, !create.mayBeApplied {
+            // Never reached the server, so it goes with everything made on it.
+            let dropped = writes.filter { $0.touches(base.id) }
+            writes.removeAll { $0.touches(base.id) }
+            for write in dropped { events.send(.dropped(write)) }
+            return nil
+        }
         let removed = Set(([base] + later).map(\.id))
         var rows = Dictionary(uniqueKeysWithValues: ([base] + later).map { ($0.id, $0) })
         var kept: Set<Int> = []
@@ -537,8 +646,7 @@ final class Outbox: ObservableObject {
     }
 
     private static func applying(_ edit: ExpenseUpdateRequest, to create: NewExpenseRequest) -> NewExpenseRequest {
-        var merged = create
-        merged = NewExpenseRequest(
+        NewExpenseRequest(
             groupId: create.groupId,
             description: edit.description ?? create.description,
             amountCents: edit.amountCents ?? create.amountCents,
@@ -551,7 +659,6 @@ final class Outbox: ObservableObject {
             clientId: create.clientId,
             currency: edit.currency ?? create.currency
         )
-        return merged
     }
 
     private static func combining(_ earlier: ExpenseUpdateRequest, _ later: ExpenseUpdateRequest) -> ExpenseUpdateRequest {
@@ -612,6 +719,10 @@ final class Outbox: ObservableObject {
                 cache?.record(saved)
                 events.send(.confirmed(saved, row: nil))
                 resume(next.id, with: .confirmed(nil))
+            case .groupCreated(let stored):
+                guard let group = settle(next, as: stored) else { return }
+                events.send(.groupCreated(next, group: group))
+                resume(next.id, with: .confirmed(nil))
             case .rebased(var rebased):
                 if let index = writes.firstIndex(where: { $0.id == next.id }) {
                     rebased.mayHaveLanded = false
@@ -626,7 +737,8 @@ final class Outbox: ObservableObject {
                     persist()
                     // Photo storage being down, or one group's balances still pending, says
                     // nothing about the other writes, so those go on.
-                    if next.profileEdit != nil || next.isMembership {
+                    // Nor does a new group, whose own writes wait for it.
+                    if next.profileEdit != nil || next.isMembership || next.newGroup != nil {
                         waitAside(next.id, after: writes[index].attempts)
                         resume(next.id, with: .queued)
                         continue
@@ -647,6 +759,8 @@ final class Outbox: ObservableObject {
                         writes[index].mayHaveLanded = false
                         persist()
                     }
+                    // Left before it was sent, and the server never made it: nothing is left to do.
+                    if let group = next.newGroup, isLeaving(group.id) { dropGroup(group.id) }
                     resume(next.id, with: .queued)
                 }
             }
@@ -659,7 +773,13 @@ final class Outbox: ObservableObject {
         case .createExpense(_, let local), .settle(_, let local):
             // A change made while the create may already have landed waits under the local id.
             guard let stored else { return }
-            for index in writes.indices { writes[index] = writes[index].retargeted(from: local.id, to: stored) }
+            rowIds[local.id] = stored.id
+            // Each is made on the row as the ones ahead of it leave it.
+            var current = stored
+            for index in writes.indices where writes[index].id != sent.id && writes[index].row?.id == local.id {
+                writes[index] = writes[index].retargeted(from: local.id, to: current)
+                current = writes[index].changes.first?.after ?? current
+            }
         case .editExpense(_, let base, _), .editSettlement(_, let base, _), .editFollowing(_, let base, _, _):
             var edited = Set(sent.changes.filter { $0.after != nil }.map(\.id))
             // An answer more than one version on also holds someone else's edit. The next
@@ -671,9 +791,36 @@ final class Outbox: ObservableObject {
             guard let new = edit.currency, let old = base.currency,
                   let index = writes.firstIndex(where: { $0.id == sent.id }) else { return }
             restamp(sent.groupId, from: old, to: new, in: writes.startIndex..<index)
-        case .deleteExpense, .deleteSettlement, .deleteFollowing, .leaveGroup, .removeMember, .editProfile:
+        case .createGroup, .deleteExpense, .deleteSettlement, .deleteFollowing, .leaveGroup, .removeMember, .editProfile:
             break
         }
+    }
+
+    /// Takes `create` off the queue and gives everything made in its group the id the server
+    /// stored it under. One transaction, with the saved copies the group opens from: an app
+    /// killed at any point has either the group still to send, or all of it under its real id.
+    private func settle(_ create: PendingWrite, as stored: GroupMutationResponse) -> Group? {
+        guard let userId, var group = create.newGroup else { return nil }
+        let localId = group.id
+        group.id = stored.id
+        group.clientId = create.id
+        group.apply(stored.details)
+        writes.removeAll { $0.id == create.id }
+        for index in writes.indices where writes[index].groupId == localId {
+            writes[index] = writes[index].moved(toGroup: group.id)
+        }
+        localIds.groups[localId] = group.id
+
+        var saved = cache?.groups ?? GroupsSnapshot(groups: [], savedAt: Date())
+        saved.groups.removeAll { $0.id == group.id }
+        saved.groups.append(group)
+        let snapshot = GroupSnapshot(group: group, expenses: [], summary: .settled, savedAt: Date())
+        store.savePendingWrites(writes, user: userId, alongWith: [
+            LocalIds.key: store.encode(localIds),
+            GroupsSnapshot.key: store.encode(saved),
+            GroupSnapshot.key(groupId: group.id): store.encode(snapshot)
+        ].compactMapValues { $0 })
+        return group
     }
 
     /// The first write in order that nothing holds back.
@@ -689,12 +836,15 @@ final class Outbox: ObservableObject {
         var rows: Set<Int> = []
         var groups: Set<Int> = []
         var relabelledGroups: Set<Int> = []
+        var missingGroups: Set<Int> = []
         var holdsProfile = false
         for write in writes {
             let ids = write.changes.map(\.id)
             let hasAmounts = write.currency != nil || write.relabels
             let isHeld = write.problem != nil || waiting.contains(write.id)
                 || !rows.isDisjoint(with: ids)
+                // Nothing can be sent to a group the server does not have.
+                || write.groupId.map(missingGroups.contains) == true
                 || write.profileEdit != nil && holdsProfile
                 // Amounts in the new currency wait for the group to have it.
                 || write.groupId.map { hasAmounts && relabelledGroups.contains($0) } == true
@@ -706,6 +856,7 @@ final class Outbox: ObservableObject {
             // What waits behind a held write is made on it, so it holds its rows too.
             rows.formUnion(ids)
             if write.profileEdit != nil { holdsProfile = true }
+            if let group = write.newGroup { missingGroups.insert(group.id) }
             // A refused leave or removal changed nothing, so nothing depends on it.
             if let groupId = write.groupId, !(write.isMembership && write.problem != nil) {
                 groups.insert(groupId)
@@ -718,6 +869,7 @@ final class Outbox: ObservableObject {
     private enum Outcome {
         case confirmed(Expense?)
         case groupSaved(GroupMutationResponse)
+        case groupCreated(GroupMutationResponse)
         /// Try again later.
         case retry(mayHaveLanded: Bool)
         /// Try again at once, as this: merged onto a newer row, or made to fit it.
@@ -768,6 +920,8 @@ final class Outbox: ObservableObject {
                     try await deleteWhatIsLeft(of: base, later: later, groupId: groupId, refusal: error)
                 }
                 return .confirmed(nil)
+            case .createGroup(let group):
+                return .groupCreated(try await transport.createGroup(group, write.id))
             case .editGroup(let edit, _):
                 return .groupSaved(try await transport.updateGroup(groupId, edit))
             case .leaveGroup:
@@ -900,6 +1054,9 @@ final class Outbox: ObservableObject {
             return .retry(mayHaveLanded: false)
         case .invalidResponse:
             return .retry(mayHaveLanded: true)
+        case .decodingError where write.newGroup != nil:
+            // It landed, but the id is what everything made in it waits for.
+            return .retry(mayHaveLanded: true)
         case .decodingError:
             // The server answered 2xx: the write landed, and the next read brings the row.
             // Retrying would resend into the same answer forever.
@@ -931,10 +1088,16 @@ final class Outbox: ObservableObject {
             return .problem(.overCap(capCents: cap), error)
         case .refused(_, .currencyChanged, _):
             return .problem(.currencyChanged, error)
+        case .refused(_, .repeatStartsTooEarly, _), .httpError(400, Self.oldRepeatStartRefusal):
+            return .problem(.repeatStartsTooEarly, error)
         default:
             return .problem(.refused(message: apiError.displayMessage), error)
         }
     }
+
+    /// What an API older than the `repeat_starts_too_early` code says for the same thing, about
+    /// any start before today.
+    private static let oldRepeatStartRefusal: String? = "A repeating expense cannot start before today."
 
     /// `write`, an edit, moved onto the newer row it met, or nil when the member must choose.
     private static func merging(_ write: PendingWrite, with theirs: Expense) -> PendingWrite? {
@@ -952,7 +1115,7 @@ final class Outbox: ObservableObject {
             guard FieldGroup.changes(from: base, to: theirs).isEmpty else { return nil }
             merged.action = .editFollowing(EditMerge.overwriting(request, theirs: theirs), base: theirs, row: row, later: later)
         case .createExpense, .settle, .deleteExpense, .deleteSettlement, .deleteFollowing,
-             .editGroup, .leaveGroup, .removeMember, .editProfile:
+             .createGroup, .editGroup, .leaveGroup, .removeMember, .editProfile:
             return nil
         }
         return merged
@@ -973,7 +1136,7 @@ final class Outbox: ObservableObject {
     /// row deleted elsewhere is kept instead: the member resolves it from the queue.
     private static func dropsOnFirstSend(_ problem: PendingWrite.Problem) -> Bool {
         switch problem {
-        case .refused, .overCap, .currencyChanged, .outstandingBalance: true
+        case .refused, .overCap, .currencyChanged, .outstandingBalance, .repeatStartsTooEarly: true
         case .conflict, .deletedElsewhere: false
         }
     }
@@ -1010,7 +1173,7 @@ final class Outbox: ObservableObject {
     }
 
     private func resume(_ id: UUID, with result: SubmitResult) {
-        waiters.removeValue(forKey: id)?.resume(returning: result)
+        for waiter in waiters.removeValue(forKey: id) ?? [] { waiter.resume(returning: result) }
     }
 
     private func persist() {

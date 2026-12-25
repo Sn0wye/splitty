@@ -571,6 +571,7 @@ extension ReviewSamples {
                 deleteSettlement: { _, _ in throw unreachable },
                 deleteFollowing: { _, _ in throw unreachable },
                 expenses: { _ in throw unreachable },
+                createGroup: { _, _ in throw unreachable },
                 updateGroup: { _, _ in throw unreachable },
                 leave: { _ in throw unreachable },
                 removeMember: { _, _ in throw unreachable },
