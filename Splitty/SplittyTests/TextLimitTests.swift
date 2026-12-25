@@ -25,14 +25,20 @@ struct TextLimitTests {
         #expect(TextLimit.cleaned("\0 \0").isEmpty)
     }
 
-    @Test func aProfileNameIsCutBetweenCharacters() {
+    /// Not cut: SwiftUI goes on showing the letters a model drops, so the member would save a
+    /// name other than the one on screen.
+    @Test func aProfileNameTooLongIsSaidAndNotSaved() {
         let viewModel = ProfileViewModel(user: TestExpense.user(1))
-        viewModel.name = String(repeating: "a", count: 55) + family
-
-        #expect(viewModel.name == String(repeating: "a", count: 55))
-        #expect(viewModel.nameLength == 55)
-        viewModel.name = String(repeating: "a", count: 53) + family
+        viewModel.name = String(repeating: "a", count: 53) + family + " "
         #expect(viewModel.nameLength == 60)
+        #expect(viewModel.canSave)
+
+        viewModel.name = String(repeating: "a", count: 54) + family
+        #expect(viewModel.nameMessage == "Use 60 characters or fewer.")
+        #expect(!viewModel.canSave)
+
+        viewModel.name = "[removed]"
+        #expect(!viewModel.canSave)
     }
 
     @Test func aGroupFormSaysWhatIsTooLong() {

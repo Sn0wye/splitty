@@ -23,14 +23,4 @@ struct TextLimit {
     func message(for text: String) -> String? {
         allows(text) ? nil : L10n.Common.tooLong(count)
     }
-
-    /// The start of `text` that fits, cut between characters rather than inside one.
-    func fitting(_ text: String) -> String {
-        guard text.unicodeScalars.count > count else { return text }
-        var left = count
-        return String(text.prefix { character in
-            left -= character.unicodeScalars.count
-            return left >= 0
-        })
-    }
 }

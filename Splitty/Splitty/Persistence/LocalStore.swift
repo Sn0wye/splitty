@@ -258,6 +258,15 @@ struct GroupSnapshot: Codable {
     var savedAt: Date
 
     static func key(groupId: Int) -> String { "group.\(groupId)" }
+
+    /// Whether these rows can stand for `listed`, the group as the server just listed it: read
+    /// in the last hour, and nothing in the list says they changed since. Otherwise the group
+    /// would open offline with a balance its rows do not add up to.
+    func isCurrent(for listed: Group, now: Date = Date()) -> Bool {
+        savedAt > now.addingTimeInterval(-3600)
+            && group?.netBalanceCents == listed.netBalanceCents
+            && group?.lastActivityAt == listed.lastActivityAt
+    }
 }
 
 /// A group's active recurring expenses as this device last read them.

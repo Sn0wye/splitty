@@ -164,6 +164,8 @@ struct GroupSettingsView: View {
             }
         }
         .padding(.vertical, 2)
+        // Without it, the space between the name and the chevron does not react.
+        .contentShape(Rectangle())
 
         if member.userId == currentUserId {
             row

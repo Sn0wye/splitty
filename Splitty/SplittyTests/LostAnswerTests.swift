@@ -270,6 +270,25 @@ struct LostAnswerTests {
         #expect(list.groups.map(\.netBalanceCents) == [1000])
     }
 
+    /// Someone else paid since the rows were saved: the list has the new balance, so the copy is
+    /// read again however recent it is.
+    @Test func savedRowsAreReadAgainOnceTheListSaysTheyChanged() {
+        var listed = group(net: -500)
+        listed.lastActivityAt = "2026-08-20T12:00:00Z"
+        let copy = GroupSnapshot(group: listed, expenses: [dinner], summary: nil, savedAt: Date())
+        #expect(copy.isCurrent(for: listed))
+        #expect(!copy.isCurrent(for: listed, now: Date().addingTimeInterval(3601)))
+
+        var paid = listed
+        paid.netBalanceCents = 0
+        #expect(!copy.isCurrent(for: paid))
+
+        // An expense that is not this member's moves only the date.
+        var active = listed
+        active.lastActivityAt = "2026-08-21T12:00:00Z"
+        #expect(!copy.isCurrent(for: active))
+    }
+
     private func launchOffline() -> Outbox {
         let outbox = Outbox(store: store, transport: server.transport, isOnline: false,
                             wait: { _ in try await Task.sleep(for: .seconds(3600)) })

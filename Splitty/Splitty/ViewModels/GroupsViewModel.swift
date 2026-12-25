@@ -203,7 +203,7 @@ class GroupsViewModel: ObservableObject {
         }
     }
 
-    /// Saves the rows of every group this device has no recent copy of, one group at a time,
+    /// Saves the rows of every group this device has no current copy of, one group at a time,
     /// so a group never opened this launch still opens offline. Reads the expense list and
     /// the summary only: `GET group` catches recurring expenses up (ADR 0006), which opening
     /// the group already does, and the list row carries the group itself.
@@ -212,9 +212,7 @@ class GroupsViewModel: ObservableObject {
         prefetchTask = Task {
             for group in groups {
                 if Task.isCancelled { return }
-                if let saved = cache.snapshot(groupId: group.id), saved.savedAt > Date().addingTimeInterval(-3600),
-                   // A group made here is saved empty when it is created; its expenses follow.
-                   !saved.expenses.isEmpty || group.lastActivityAt == nil,
+                if let saved = cache.snapshot(groupId: group.id), saved.isCurrent(for: group),
                    // A write whose answer was lost: these rows say whether it landed.
                    outbox?.isUncertain(group.id) != true {
                     continue

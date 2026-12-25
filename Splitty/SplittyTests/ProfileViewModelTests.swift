@@ -28,7 +28,7 @@ struct ProfileViewModelTests {
         #expect(viewModel.name == "Gabriel Snow")
     }
 
-    @Test func trimsTheSavedNameAndCapsTypingAtSixtyCharacters() async {
+    @Test func trimsTheSavedNameBeforeCountingIt() async {
         var submittedName: String?
         let source = ProfileDataSource(
             save: { name, _, _ in
@@ -40,7 +40,7 @@ struct ProfileViewModelTests {
         let viewModel = ProfileViewModel(user: Self.user, dataSource: source)
 
         viewModel.name = String(repeating: "a", count: 60) + "   "
-        #expect(viewModel.name.count == 60)
+        #expect(viewModel.nameLength == 60)
         await viewModel.save()
 
         #expect(submittedName == String(repeating: "a", count: 60))
