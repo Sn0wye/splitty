@@ -6,7 +6,8 @@ namespace Splitty.API.Tests;
 /// <summary>
 /// A "this and following" edit made from an expense before the one an earlier edit started
 /// from. Whatever that earlier edit changed, each later expense keeps its place: no two land
-/// on one day, none is added again, and one deleted on its own stays deleted. See
+/// on one day, none is added again, and one deleted on its own stays deleted. One made from a
+/// day a shorter month cut short keeps the day the recurring expense started on. See
 /// docs/adr/0006-recurring-expenses-add-rows-on-group-read.md.
 /// </summary>
 [Collection(nameof(ApiCollection))]
@@ -224,7 +225,179 @@ public sealed class FollowingEditTests : IDisposable
         await AssertKeptAsync(group, before[3], new DateOnly(2030, 2, 1));
     }
 
+    // On a day a shorter month cut short.
+
+    [Theory]
+    [InlineData("the amount only")]
+    [InlineData("the amount, resending the rest")]
+    public async Task An_edit_from_a_month_without_a_31st_keeps_the_31st(string sent)
+    {
+        var group = await RepeatingAsync("monthly", new(2030, 8, 31), new(2030, 12, 1), endsOn: new(2031, 3, 31));
+        var before = await RowsAsync(group);
+
+        // What the app sends: every field of its form, the date and frequency as it read them.
+        await EditFollowingAsync(group, before[1], sent == "the amount only"
+            ? Amount(group, 30m)
+            : new
+            {
+                amount = 30m,
+                splitMode = "custom",
+                splits = new[] { new { userId = group.GuestId, amount = 30m } },
+                date = before[1].GetProperty("date").GetDateTime(),
+                repeat = "monthly",
+                timeZone = "UTC"
+            });
+
+        var after = await AssertRowsAsync(group, [new(2030, 8, 31), new(2030, 9, 30), new(2030, 10, 31), new(2030, 11, 30)]);
+        Assert.Equal(before.Select(Id), after.Select(Id));
+        Assert.Equal([20m, 30m, 30m, 30m], after.Select(e => e.GetProperty("amount").GetDecimal()));
+        Assert.Equal([(1, 8), (2, 8), (3, 8), (4, 8)], after.Select(Installment));
+        Assert.Equal("2030-12-31", await NextDueAsync(group));
+
+        await AssertRowsThroughAsync(group, new(2031, 3, 31),
+            [new(2030, 8, 31), new(2030, 9, 30), new(2030, 10, 31), new(2030, 11, 30),
+                new(2030, 12, 31), new(2031, 1, 31), new(2031, 2, 28), new(2031, 3, 31)]);
+    }
+
+    [Fact]
+    public async Task An_edit_from_28_february_keeps_a_yearly_29_february()
+    {
+        var group = await RepeatingAsync("yearly", new(2028, 2, 29), new(2030, 3, 1));
+        var before = await RowsAsync(group);
+
+        await EditFollowingAsync(group, before[1], Amount(group, 30m));
+
+        await AssertRowsThroughAsync(group, new(2032, 2, 29),
+            [new(2028, 2, 29), new(2029, 2, 28), new(2030, 2, 28), new(2031, 2, 28), new(2032, 2, 29)]);
+    }
+
+    // The app sends the zone it is in with every such edit.
+    [Theory]
+    [InlineData("America/Sao_Paulo")]
+    [InlineData("Asia/Tokyo")]
+    public async Task An_edit_from_another_zone_keeps_the_31st(string zone)
+    {
+        var group = await RepeatingAsync("monthly", new(2030, 7, 31), new(2030, 12, 1));
+        var before = await RowsAsync(group);
+        await DeleteAsync(group, before[1]);
+
+        await EditFollowingAsync(group, before[2], new { timeZone = zone });
+
+        Assert.Equal("2030-12-31", await NextDueAsync(group));
+        Assert.Equal(
+            [new(2030, 7, 31), new(2030, 9, 30), new(2030, 10, 31), new(2030, 11, 30)],
+            (await RowsAsync(group)).Select(e => Id(e) == Id(before[0]) ? DayOf(e) : DayIn(zone, e)));
+
+        // From before that edit, with the August one still deleted.
+        await EditFollowingAsync(group, before[0], Amount(group, 40m));
+        await group.OpenAsync();
+
+        Assert.Equal("2030-12-31", await NextDueAsync(group));
+        Assert.Equal(
+            [Id(before[0]), Id(before[2]), Id(before[3]), Id(before[4])],
+            (await RowsAsync(group)).Select(Id));
+        Assert.Equal(
+            [new(2030, 7, 31), new(2030, 9, 30), new(2030, 10, 31), new(2030, 11, 30)],
+            (await RowsAsync(group)).Select(e => DayIn(zone, e)));
+    }
+
+    [Fact]
+    public async Task Edits_around_a_shortened_day_keep_the_31st_and_the_gaps()
+    {
+        var group = await RepeatingAsync("monthly", new(2030, 8, 31), new(2031, 3, 1));
+        var before = await RowsAsync(group);
+        await DeleteAsync(group, before[2]);
+
+        await EditFollowingAsync(group, before[3], Amount(group, 30m));
+        await EditFollowingAsync(group, before[1], Amount(group, 40m));
+        await EditFollowingAsync(group, before[6], Amount(group, 50m));
+
+        DateOnly[] days =
+            [new(2030, 8, 31), new(2030, 9, 30), new(2030, 11, 30), new(2030, 12, 31), new(2031, 1, 31), new(2031, 2, 28)];
+        await AssertRowsAsync(group, days);
+        Assert.Equal("2031-03-31", await NextDueAsync(group));
+
+        await EditFollowingAsync(group, before[0], Amount(group, 60m));
+
+        var after = await AssertRowsAsync(group, days);
+        Assert.Equal(before.Where(e => Id(e) != Id(before[2])).Select(Id), after.Select(Id));
+        Assert.Equal("2031-03-31", await NextDueAsync(group));
+    }
+
+    // A day the member chose wins, even one a shorter month could have made.
+    [Theory]
+    [InlineData("moved by the edit")]
+    [InlineData("moved on its own first")]
+    public async Task An_edit_from_a_chosen_day_repeats_on_it(string chosen)
+    {
+        var group = await RepeatingAsync("monthly", new(2030, 8, 31), new(2030, 12, 1));
+        var before = await RowsAsync(group);
+
+        if (chosen == "moved by the edit")
+        {
+            await EditFollowingAsync(group, before[1], new { date = Midnight(new(2030, 9, 28)) });
+        }
+        else
+        {
+            await MoveAsync(group, before[1], new(2030, 9, 28));
+            await EditFollowingAsync(group, before[1], Amount(group, 30m));
+        }
+
+        await AssertRowsAsync(group, [new(2030, 8, 31), new(2030, 9, 28), new(2030, 10, 28), new(2030, 11, 28)]);
+        Assert.Equal("2030-12-28", await NextDueAsync(group));
+    }
+
+    [Fact]
+    public async Task Moving_a_later_expense_to_the_30th_repeats_on_the_30th()
+    {
+        var group = await RepeatingAsync("monthly", new(2030, 8, 31), new(2030, 12, 1));
+        var before = await RowsAsync(group);
+
+        await EditFollowingAsync(group, before[2], new { date = Midnight(new(2030, 10, 30)) });
+
+        await AssertRowsThroughAsync(group, new(2030, 12, 31),
+            [new(2030, 8, 31), new(2030, 9, 30), new(2030, 10, 30), new(2030, 11, 30), new(2030, 12, 30)]);
+    }
+
+    [Fact]
+    public async Task A_new_frequency_counts_from_the_day_the_edited_expense_is_on()
+    {
+        var group = await RepeatingAsync("monthly", new(2030, 8, 31), new(2030, 10, 15));
+        var before = await RowsAsync(group);
+
+        await EditFollowingAsync(group, before[1], new { repeat = "weekly" });
+
+        await AssertRowsAsync(group, [new(2030, 8, 31), new(2030, 9, 30), new(2030, 10, 7), new(2030, 10, 14)]);
+    }
+
     // Helpers.
+
+    /// A rent in UTC from noon on <paramref name="start"/>, with the group opened at noon on
+    /// <paramref name="through"/>.
+    private async Task<GroupFixture> RepeatingAsync(string repeat, DateOnly start, DateOnly through, DateOnly? endsOn = null)
+    {
+        _factory.Clock.Set(Noon(start));
+        var group = await GroupFixture.CreateAsync(_factory);
+        await group.CreateRecurringAsync(repeat, Noon(start).UtcDateTime, endsOn: endsOn);
+        _factory.Clock.Set(Noon(through));
+        await group.OpenAsync();
+        return group;
+    }
+
+    private async Task AssertRowsThroughAsync(GroupFixture group, DateOnly through, DateOnly[] days)
+    {
+        _factory.Clock.Set(Noon(through));
+        await AssertRowsAsync(group, days);
+    }
+
+    private static async Task<string?> NextDueAsync(GroupFixture group) =>
+        Assert.Single((await group.Owner.ReadJsonAsync(await group.Owner.GetRecurringAsync(group.Id))).EnumerateArray())
+            .GetProperty("nextDueOn").GetString();
+
+    private static DateTimeOffset Noon(DateOnly day) => new(day.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero);
+
+    private static DateOnly DayIn(string zone, JsonElement expense) => DateOnly.FromDateTime(
+        TimeZoneInfo.ConvertTimeFromUtc(expense.GetProperty("date").GetDateTime(), TimeZoneInfo.FindSystemTimeZoneById(zone)));
 
     /// A weekly rent in UTC from 15 January, with the group opened at noon on <paramref name="through"/>.
     private async Task<GroupFixture> WeeklyThroughAsync(DateOnly through, DateOnly? endsOn = null)
