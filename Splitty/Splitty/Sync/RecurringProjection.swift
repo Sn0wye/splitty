@@ -45,12 +45,12 @@ enum RecurringProjection {
         case nil: break
         }
 
-        let moved = FieldGroup.wholeSeconds(row.effectiveDate) != FieldGroup.wholeSeconds(base.effectiveDate)
-        let restarts = moved || frequency != base.repeatFrequency
+        let restarts = restarts(request, base: base)
+        if !moves(request, base: base) { row.date = day(of: base, in: calendar).map { ExpenseService.timestamp(from: $0) } ?? base.date }
         let today = RecurringDueDays.dayString(now, calendar: calendar)
 
         let following = later.map { old -> FollowingRow in
-            var date = old.effectiveDate
+            var date = day(of: old, in: calendar)
             if restarts, let start = row.effectiveDate, let was = base.effectiveDate, let day = old.effectiveDate,
                let frequency, let oldFrequency = base.repeatFrequency {
                 date = RecurringDueDays.dueDay(
@@ -69,6 +69,35 @@ enum RecurringProjection {
             return FollowingRow(base: old, row: copying(row, onto: old, date: date))
         }
         return (row, following)
+    }
+
+    /// Whether the edited expense gets another date. Forms resend the one they were given.
+    private static func moves(_ request: ExpenseUpdateRequest, base: Expense) -> Bool {
+        request.date.map { FieldGroup.wholeSeconds($0) != FieldGroup.wholeSeconds(base.effectiveDate) } ?? false
+    }
+
+    /// Whether the recurring expense counts its days from the edited expense from now on.
+    /// Otherwise it keeps its days: one from the 31st edited in September is due on 31 October.
+    private static func restarts(_ request: ExpenseUpdateRequest, base: Expense) -> Bool {
+        guard case .following(let repeats?, _, _) = request.reach, repeats != base.repeatFrequency else {
+            return moves(request, base: base)
+        }
+        return true
+    }
+
+    /// The date of `row` in the zone of `calendar`, which an edit gives the whole recurring
+    /// expense. What the server adds is dated midnight in the zone the expense had until then,
+    /// and stays on that day (`LocalCalendar.DayStartingAt` in the API). A row with another
+    /// time was entered or moved by hand and keeps its date.
+    private static func day(of row: Expense, in calendar: Calendar) -> Date? {
+        guard let date = row.effectiveDate, row.id > 0, calendar.startOfDay(for: date) != date else { return row.effectiveDate }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        let parts = utc.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        guard let hour = parts.hour, let minute = parts.minute, parts.second == 0, minute % 15 == 0 else { return date }
+        let isBehind = hour * 60 + minute <= 10 * 60
+        return calendar.date(from: DateComponents(year: parts.year, month: parts.month, day: parts.day))
+            .flatMap { isBehind ? $0 : calendar.date(byAdding: .day, value: 1, to: $0) }
     }
 
     /// Which repeat after `start` the expense on `day` is. Rounded rather than counted, so
@@ -178,7 +207,7 @@ enum RecurringProjection {
         case .editFollowing(let request, let base, let row, _):
             guard case .following(let repeats, let timeZone, _) = request.reach else { return shown }
             if repeats == .never { return stopping(base, in: shown) }
-            return renumbered(shown, like: row, calendar: calendar(timeZone))
+            return renumbered(shown, like: row, restarts: restarts(request, base: base), calendar: calendar(timeZone))
         default:
             return shown
         }
@@ -196,13 +225,18 @@ enum RecurringProjection {
 
     /// Every expense of the recurring expense with the frequency, the end and the numbering
     /// `edited` leaves it: they are the recurring expense's, not each row's.
-    private static func renumbered(_ rows: [Expense], like edited: Expense, calendar: Calendar) -> [Expense] {
+    private static func renumbered(
+        _ rows: [Expense], like edited: Expense, restarts: Bool, calendar: Calendar
+    ) -> [Expense] {
         guard let series = edited.recurringExpenseId else { return rows }
-        let ids = rows.filter { $0.recurringExpenseId == series }
+        let added = rows.filter { $0.recurringExpenseId == series }
+        let ids = added
             .sorted { ($0.effectiveDate ?? .distantPast, $0.id) < ($1.effectiveDate ?? .distantPast, $1.id) }
             .map(\.id)
         let numbers = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0 + 1) })
-        let remaining = remainingCount(of: edited, now: Date(), calendar: calendar)
+        let remaining = remainingCount(
+            of: edited, among: restarts ? [] : added.compactMap(\.effectiveDate), now: Date(), calendar: calendar
+        )
         return rows.map { row in
             guard let number = numbers[row.id] else { return row }
             var row = row
@@ -213,30 +247,54 @@ enum RecurringProjection {
         }
     }
 
-    /// How many more expenses are due after today, counted from `edited`. Nil with no end.
-    private static func remainingCount(of edited: Expense, now: Date, calendar: Calendar) -> Int? {
+    /// How many more expenses are due after today. Nil with no end. See `dueDays`.
+    private static func remainingCount(
+        of edited: Expense, among dates: [Date] = [], now: Date, calendar: Calendar
+    ) -> Int? {
         guard let endsOn = edited.endsOn, edited.repeatFrequency != nil else { return nil }
-        return dueDays(of: edited, after: now, calendar: calendar).prefix { $0 <= endsOn }.count
+        return dueDays(of: edited, among: dates, after: now, calendar: calendar).prefix { $0 <= endsOn }.count
     }
 
-    /// The days after today `edited`'s recurring expense comes due, in order.
-    private static func dueDays(of edited: Expense, after now: Date, calendar: Calendar) -> AnySequence<String> {
+    /// The days after today `edited`'s recurring expense comes due, in order. `dates` are those
+    /// of its other expenses, for the day of the month it started on: `edited` may be on one a
+    /// shorter month cut short. Without any, it counts from `edited`.
+    private static func dueDays(
+        of edited: Expense, among dates: [Date] = [], after now: Date, calendar: Calendar
+    ) -> AnySequence<String> {
         guard let start = edited.effectiveDate, let frequency = edited.repeatFrequency else { return AnySequence([]) }
-        return dueDays(from: start, frequency: frequency, after: now, calendar: calendar)
+        return dueDays(from: start, among: dates, frequency: frequency, after: now, calendar: calendar)
     }
 
     private static func dueDays(
-        from start: Date, frequency: ExpenseRepeat, after now: Date, calendar: Calendar
+        from start: Date, among dates: [Date] = [], frequency: ExpenseRepeat, after now: Date, calendar: Calendar
     ) -> AnySequence<String> {
         let today = RecurringDueDays.dayString(now, calendar: calendar)
+        let (start, place) = uncut(start, among: dates, frequency: frequency, calendar: calendar)
         return AnySequence(
             (1...).lazy
-                .map { RecurringDueDays.dueDay(start: start, frequency: frequency, n: $0, calendar: calendar) }
+                .map { RecurringDueDays.dueDay(start: start, frequency: frequency, n: place + $0, calendar: calendar) }
                 .prefix { $0 != nil }
                 .compactMap { $0 }
                 .map { RecurringDueDays.dayString($0, calendar: calendar) }
                 .drop { $0 <= today }
         )
+    }
+
+    /// `day`, or the one of `dates` latest in its month that `day` is where a shorter month cut
+    /// it, with how many repeats after that `day` is.
+    private static func uncut(
+        _ day: Date, among dates: [Date], frequency: ExpenseRepeat, calendar: Calendar
+    ) -> (start: Date, place: Int) {
+        func dayOfMonth(_ date: Date) -> Int { calendar.component(.day, from: date) }
+        guard frequency == .monthly || frequency == .yearly,
+              let latest = dates.max(by: { dayOfMonth($0) < dayOfMonth($1) }), dayOfMonth(latest) > dayOfMonth(day)
+        else { return (day, 0) }
+        let from = calendar.dateComponents([.year, .month], from: latest)
+        let to = calendar.dateComponents([.year, .month], from: day)
+        let years = (to.year ?? 0) - (from.year ?? 0)
+        let place = frequency == .yearly ? years : years * 12 + (to.month ?? 0) - (from.month ?? 0)
+        let due = RecurringDueDays.dueDay(start: latest, frequency: frequency, n: place, calendar: calendar)
+        return due == calendar.startOfDay(for: day) ? (latest, place) : (day, 0)
     }
 
     // MARK: - Plans
@@ -250,7 +308,9 @@ enum RecurringProjection {
                 guard let newest = rows.max(by: {
                     ($0.effectiveDate ?? .distantPast, $0.id) < ($1.effectiveDate ?? .distantPast, $1.id)
                 }), let id = newest.recurringExpenseId,
-                    let next = dueDays(of: newest, after: now, calendar: calendar).first(where: { _ in true })
+                    let next = dueDays(
+                        of: newest, among: rows.compactMap(\.effectiveDate), after: now, calendar: calendar
+                    ).first(where: { _ in true })
                 else { return nil }
                 if let endsOn = newest.endsOn, next > endsOn { return nil }
                 return RecurringPlan(
@@ -281,8 +341,15 @@ enum RecurringProjection {
                     guard plan.id == base.recurringExpenseId else { return plan }
                     guard repeats != .never else { return nil }
                     let calendar = calendar(timeZone)
-                    let next = dueDays(of: row, after: now, calendar: calendar).first { _ in true } ?? plan.nextDueOn
+                    let restarts = restarts(request, base: base)
+                    // It keeps the days it had, and the plan knows the next of them.
+                    let next = restarts
+                        ? dueDays(of: row, after: now, calendar: calendar).first { _ in true } ?? plan.nextDueOn
+                        : plan.nextDueOn
                     if let endsOn = row.endsOn, next > endsOn { return nil }
+                    let dates = restarts ? [] : later.compactMap(\.base.effectiveDate)
+                        + [RecurringDueDays.date(fromDay: plan.nextDueOn, calendar: calendar)].compactMap { $0 }
+                    let remaining = remainingCount(of: row, among: dates, now: now, calendar: calendar)
                     let added = plan.progress.added - later.filter { $0.row == nil }.count
                     return RecurringPlan(
                         id: plan.id,
@@ -295,7 +362,7 @@ enum RecurringProjection {
                         endsOn: row.endsOn,
                         progress: .init(
                             added: added,
-                            total: remainingCount(of: row, now: now, calendar: calendar).map { added + $0 }
+                            total: remaining.map { added + $0 }
                         )
                     )
                 }

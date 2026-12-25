@@ -545,6 +545,97 @@ struct QueuedFollowingTests {
     }
 }
 
+// MARK: - Days a shorter month cuts short, and another time zone
+
+/// What the app shows for an unsent edit against the server's rule: `ExpenseService.RestartFrom`
+/// and `RecurringDueDays.ShortenedPlace` in the API.
+@MainActor
+struct RecurringPreviewDayTests {
+    private static let zone = "America/Sao_Paulo"
+    private let now = Expense.parseTimestamp("2026-03-10T12:00:00Z")!
+
+    /// A monthly expense from 31 January, at midnight in Sao Paulo.
+    private func rows(_ days: [String] = ["2026-01-31", "2026-02-28"], time: String = "03:00:00") -> [Expense] {
+        days.enumerated().map { index, day in
+            var row = TestExpense.make(id: 201 + index, paidBy: 1, amount: 30, splitAmounts: [1: 15, 2: 15], date: "\(day)T\(time)Z")
+            row.recurringExpenseId = 9
+            row.repeatFrequency = .monthly
+            return row
+        }
+    }
+
+    private func edit(
+        _ rows: [Expense], from index: Int, zone: String = Self.zone, repeats: ExpenseRepeat? = nil,
+        end: RepeatEndChange? = nil, date: Date? = nil
+    ) -> PendingWrite {
+        let base = rows[index]
+        let request = ExpenseUpdateRequest(groupId: 1, expenseId: base.id, description: "Rent", date: date,
+                                           reach: .following(repeat: repeats, timeZone: zone, end: end))
+        let edited = RecurringProjection.edit(
+            request, base: base, later: RecurringProjection.rows(after: base, in: rows), members: [], now: now
+        )
+        return PendingWrite(id: UUID(), groupId: 1, action: .editFollowing(request, base: base, row: edited.row, later: edited.later))
+    }
+
+    private func plan(next: String, endsOn: String? = nil, total: Int? = nil) -> RecurringPlan {
+        RecurringPlan(id: 9, description: "Dinner", amount: 30, category: .general, paidBy: 1, frequency: .monthly,
+                      nextDueOn: next, endsOn: endsOn, progress: .init(added: 2, total: total))
+    }
+
+    @Test func anEditOnAShortMonthKeepsTheNextDay() {
+        let shown = RecurringProjection.applying([edit(rows(), from: 1)], to: [plan(next: "2026-03-31")], now: now)
+
+        #expect(shown.map(\.nextDueOn) == ["2026-03-31"])
+        #expect(shown.map(\.description) == ["Rent"])
+    }
+
+    /// 31 March to 31 December is ten more, and 30 December would be only nine.
+    @Test func anEndIsCountedOnTheDaysTheServerAdds() {
+        let write = edit(rows(), from: 1, end: .on("2026-12-31"))
+
+        let shown = RecurringProjection.applying([write], to: [plan(next: "2026-03-31")], now: now)
+
+        #expect(shown.first?.progress == .init(added: 2, total: 12))
+    }
+
+    @Test func aNewDateOrFrequencyCountsFromTheEditedDay() {
+        let moved = edit(rows(), from: 1, date: Expense.parseTimestamp("2026-02-27T03:00:00Z"))
+        let yearly = edit(rows(), from: 1, repeats: .yearly)
+
+        #expect(RecurringProjection.applying([moved], to: [plan(next: "2026-03-31")], now: now).map(\.nextDueOn) == ["2026-03-27"])
+        #expect(RecurringProjection.applying([yearly], to: [plan(next: "2026-03-31")], now: now).map(\.nextDueOn) == ["2027-02-28"])
+    }
+
+    @Test func plansNeverReadUseTheDayTheExpenseStartedOn() {
+        // Noon in UTC, the same day wherever the test runs.
+        #expect(RecurringProjection.plans(in: rows(time: "12:00:00"), now: now).map(\.nextDueOn) == ["2026-03-31"])
+        // One that really is on the 28th stays there.
+        let onThe28th = rows(["2026-01-28", "2026-02-28"], time: "12:00:00")
+        #expect(RecurringProjection.plans(in: onThe28th, now: now).map(\.nextDueOn) == ["2026-03-28"])
+    }
+
+    /// Midnight in Sao Paulo is the evening before in New York. The server keeps the day and
+    /// moves the date to its midnight in the new zone.
+    @Test func anEditFromAnotherZoneKeepsTheDays() {
+        let rows = rows(["2026-01-15", "2026-02-15"])
+
+        let shown = RecurringProjection.applying(edit(rows, from: 0, zone: "America/New_York"), to: rows).sorted { $0.id < $1.id }
+
+        #expect(shown.map(\.effectiveDate) == ["2026-01-15T05:00:00Z", "2026-02-15T05:00:00Z"].map(Expense.parseTimestamp))
+        // From Tokyo it is already noon of the same day.
+        let east = RecurringProjection.applying(edit(rows, from: 0, zone: "Asia/Tokyo"), to: rows).sorted { $0.id < $1.id }
+        #expect(east.map(\.effectiveDate) == ["2026-01-14T15:00:00Z", "2026-02-14T15:00:00Z"].map(Expense.parseTimestamp))
+    }
+
+    @Test func aDateEnteredByHandIsNotMoved() {
+        let rows = rows(["2026-01-15", "2026-02-15"], time: "17:42:10")
+
+        let shown = RecurringProjection.applying(edit(rows, from: 0, zone: "America/New_York"), to: rows)
+
+        #expect(shown.allSatisfy { row in rows.contains { $0.id == row.id && $0.effectiveDate == row.effectiveDate } })
+    }
+}
+
 // MARK: - A session on saved rows
 
 /// A group opened from this device's copy, in balance, with a server that cannot be reached.
