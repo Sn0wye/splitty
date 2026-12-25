@@ -76,9 +76,20 @@ struct LoadFailureMessageTests {
         #expect(viewModel.failure == nil)
     }
 
-    @Test func theGroupFormAndTheInviteCodeSayItToo() {
+    @Test func theGroupFormSaysItToo() {
         #expect(GroupFormViewModel.message(for: offline) == Self.unreachable)
-        #expect(JoinGroupViewModel.message(for: offline) == Self.unreachable)
+    }
+
+    @Test func whatIsNeverQueuedSaysItNeedsAConnection() {
+        #expect(JoinGroupViewModel.message(for: offline)
+                == "Joining a group needs an internet connection. Connect and try again.")
+        #expect(LoginView.message(for: offline)
+                == "Signing in needs an internet connection. Connect and try again.")
+        let invite = LoadFailure(offline, needsConnection: L10n.NeedsConnection.createInvite)
+        #expect(invite.needsConnection == "Creating an invite needs an internet connection. Connect and try again.")
+        // A refusal is not a lost connection.
+        #expect(LoadFailure(refused, needsConnection: L10n.NeedsConnection.createInvite).needsConnection == nil)
+        #expect(refused.displayMessage(needsConnection: L10n.NeedsConnection.delete) == "Splitty is down for maintenance.")
     }
 
     // A captive portal answers 200 with its own page, which does not decode.

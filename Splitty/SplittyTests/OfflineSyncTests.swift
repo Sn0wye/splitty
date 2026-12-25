@@ -186,12 +186,22 @@ final class FakeServer {
     var settleAnswers: [Result<Expense, Error>] = []
     var settlementUpdateAnswers: [Result<Expense, Error>] = []
     var followingDeleteAnswers: [Error?] = []
+    var groupEdits: [GroupEdit] = []
+    var groupEditAnswers: [Result<GroupMutationResponse, Error>] = []
+    var leaves = 0
+    var leaveAnswers: [Error?] = []
+    var removals: [Int] = []
+    var removalAnswers: [Error?] = []
+    var profileEdits: [(ProfileEdit, Data?)] = []
+    var profileAnswers: [Result<User, Error>] = []
+    /// Every call, in the order it arrived.
+    var calls: [String] = []
     /// The group's rows, for a write that has to look at what is left.
     var rows: [Expense] = []
 
     var transport: OutboxTransport {
         OutboxTransport(
-            create: { request in try await MainActor.run { self.creates.append(request); return try self.createAnswers.removeFirst().get() } },
+            create: { request in try await MainActor.run { self.calls.append("create"); self.creates.append(request); return try self.createAnswers.removeFirst().get() } },
             update: { request in try await MainActor.run { self.updates.append(request); return try self.updateAnswers.removeFirst().get() } },
             deleteExpense: { _, id in try await MainActor.run {
                 self.deletes.append(id)
@@ -210,7 +220,27 @@ final class FakeServer {
                 self.followingDeletes.append(id)
                 if !self.followingDeleteAnswers.isEmpty, let error = self.followingDeleteAnswers.removeFirst() { throw error }
             } },
-            expenses: { _ in await MainActor.run { self.rows } }
+            expenses: { _ in await MainActor.run { self.rows } },
+            updateGroup: { _, edit in try await MainActor.run {
+                self.calls.append("group")
+                self.groupEdits.append(edit)
+                return try self.groupEditAnswers.removeFirst().get()
+            } },
+            leave: { _ in try await MainActor.run {
+                self.calls.append("leave")
+                self.leaves += 1
+                if !self.leaveAnswers.isEmpty, let error = self.leaveAnswers.removeFirst() { throw error }
+            } },
+            removeMember: { _, userId in try await MainActor.run {
+                self.calls.append("remove")
+                self.removals.append(userId)
+                if !self.removalAnswers.isEmpty, let error = self.removalAnswers.removeFirst() { throw error }
+            } },
+            updateProfile: { edit, photo in try await MainActor.run {
+                self.calls.append("profile")
+                self.profileEdits.append((edit, photo))
+                return try self.profileAnswers.removeFirst().get()
+            } }
         )
     }
 }
@@ -269,9 +299,9 @@ struct OutboxTests {
         server.createAnswers = [.failure(offline)]
         _ = await outbox.submit(write)
 
-        let edit = ExpenseUpdateRequest(groupId: 1, expenseId: write.row.id, description: "Airport taxi")
-        let edited = PendingRows.applying(edit, to: write.row, members: TestExpense.members)
-        let folded = outbox.enqueue(PendingWrite(id: UUID(), groupId: 1, action: .editExpense(edit, base: write.row, row: edited)))
+        let edit = ExpenseUpdateRequest(groupId: 1, expenseId: write.row!.id, description: "Airport taxi")
+        let edited = PendingRows.applying(edit, to: write.row!, members: TestExpense.members)
+        let folded = outbox.enqueue(PendingWrite(id: UUID(), groupId: 1, action: .editExpense(edit, base: write.row!, row: edited)))
 
         #expect(folded == nil)
         #expect(outbox.writes.count == 1)
@@ -289,7 +319,7 @@ struct OutboxTests {
         var dropped: [UUID] = []
         let subscription = outbox.events.sink { if case .dropped(let write) = $0 { dropped.append(write.id) } }
 
-        outbox.enqueue(PendingWrite(id: UUID(), groupId: 1, action: .deleteExpense(base: write.row)))
+        outbox.enqueue(PendingWrite(id: UUID(), groupId: 1, action: .deleteExpense(base: write.row!)))
 
         #expect(outbox.writes.isEmpty)
         #expect(dropped == [write.id])
