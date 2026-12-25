@@ -9,7 +9,8 @@ namespace Splitty.API.Tests;
 /// Text longer than its column is refused with a 400 and nothing is written: a 500 would be
 /// retried by the app and hold up every offline write queued after it. Postgres counts code
 /// points, so the texts here are emoji, which are two UTF-16 units each: one that fits must
-/// not be refused for its <see cref="string.Length"/>.
+/// not be refused for its <see cref="string.Length"/>. Sign-up shortens instead: see
+/// <see cref="OAuthSignInTests"/>.
 /// </summary>
 [Collection(nameof(ApiCollection))]
 public sealed class TextLimitTests : IDisposable
@@ -220,22 +221,6 @@ public sealed class TextLimitTests : IDisposable
         await AssertRefusedAsync(response, "Name cannot exceed 60 characters.");
         var profile = await client.ReadJsonAsync(await client.GetProfileAsync());
         Assert.Equal(Emoji(60), profile.GetProperty("name").GetString());
-    }
-
-    /// Google supplies this name, so it never passes the profile's shorter limit.
-    [Fact]
-    public async Task Signing_up_with_a_name_too_long_is_refused()
-    {
-        var client = ApiClient.Create(_factory);
-        var email = $"{Guid.NewGuid():N}@splitty.test";
-
-        var response = await client.SignInResponseAsync(FakeGoogleTokenExchanger.Encode(
-            Guid.NewGuid().ToString("N"), email, emailVerified: true, Emoji(256)));
-
-        await AssertRefusedAsync(response, "Name cannot exceed 255 characters.");
-        Assert.False(await _factory.UseDbAsync(db => db.User.AnyAsync(u => u.Email == email)));
-
-        await client.SignInAsync(email, Emoji(255));
     }
 
     private static string Emoji(int count) => string.Concat(Enumerable.Repeat("😀", count));

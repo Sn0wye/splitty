@@ -53,15 +53,15 @@ public class OAuthService(
             return await ReactivateAsync(byEmail);
         }
 
-        TextLength.Ensure(identity.Name, TextLimits.UserName, "Name");
-
         var user = new User
         {
-            Name = identity.Name,
+            // Never refused: whoever is signing up cannot change what Google sent.
+            Name = TextLength.Fit(identity.Name, TextLimits.UserName),
             Email = identity.Email,
             // Set once, at creation. Never refreshed on later sign-ins, or an in-app
-            // rename would silently revert to whatever Google holds.
-            AvatarUrl = identity.Picture
+            // rename would silently revert to whatever Google holds. Part of a URL shows no
+            // picture, so one too long is dropped for the generated avatar.
+            AvatarUrl = identity.Picture.Length <= TextLimits.AvatarUrl ? identity.Picture : string.Empty
         };
 
         await userRepository.CreateAsync(user);

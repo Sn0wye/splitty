@@ -65,6 +65,7 @@ builder.Services.AddControllers(options =>
             options.Conventions.Add(new RemoveControllerConvention<DevAuthController>());
         }
     })
+    .ConfigureApiBehaviorOptions(options => options.InvalidModelStateResponseFactory = InvalidRequest.Answer)
     .AddJsonOptions(options =>
     {
         options.JsonSerializerOptions.Converters.Add(

@@ -73,7 +73,7 @@ public class GroupController(
     {
         if (request.Name is null && request.Description is null && request.Currency is null)
         {
-            return BadRequest("At least one of the fields must be provided");
+            return BadRequest(Error(400, "At least one of the fields must be provided"));
         }
 
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);

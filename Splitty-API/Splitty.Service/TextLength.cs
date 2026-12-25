@@ -9,9 +9,22 @@ internal static class TextLength
 {
     public static void Ensure(string? text, int limit, string field)
     {
+        // Valid in JSON, and the one character Postgres text cannot hold.
+        if (text is not null && text.Contains('\0'))
+        {
+            throw new ArgumentException($"{field} contains a character that cannot be stored.");
+        }
+
         if (text is not null && text.EnumerateRunes().Count() > limit)
         {
             throw new ArgumentException($"{field} cannot exceed {limit} characters.");
         }
     }
+
+    /// <summary>
+    /// What <see cref="Ensure"/> would accept of <paramref name="text"/>, for text the person
+    /// sending it did not write and could not fix.
+    /// </summary>
+    public static string Fit(string text, int limit) =>
+        string.Concat(text.EnumerateRunes().Where(rune => rune.Value != 0).Take(limit));
 }
