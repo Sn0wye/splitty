@@ -1,14 +1,20 @@
 # Recurring expenses add rows on group read
 
 A recurring expense is a rule row. Each repeat becomes an ordinary `Expense` row, added only
-once it is due and only when `GET group` (or a leave or member removal) notices that it is due.
+once it is due and only when `GET group` (or a leave, a member removal, or the create of a
+repeating expense) notices that it is due.
 There is no timer and no virtual repeat. Replay, stats, the settlement cap, and the expense list
 therefore read real rows and stay unchanged. Repeats are normal expenses that can be edited or
 deleted one at a time. One row per repeat matches what manual entry would write; the waste
 avoided is rows created ahead of time.
 
-Catch-up runs on `GET group` alone because opening a group sends the group, expense, and summary
-reads in parallel. If all three triggered catch-up, they would race to add the same repeats.
+Of the reads, `GET group` alone catches up, because opening a group sends the group, expense, and
+summary reads in parallel. If all three did, they would race to add the same repeats.
+
+The create of a repeating expense catches up too. One made offline can arrive up to 30 days after
+its start (ADR 0008), with repeats already due, and the app then reads the expenses and the
+summary without opening the group. The expense is saved before the catch-up runs, so if the
+catch-up fails the next `GET group` adds them.
 
 A save that changes a recurring expense goes through only if its `AddedThrough` and `UpdatedAt`
 are still the ones that were read. Both are needed: catch-up moves `AddedThrough`, and an edit

@@ -20,6 +20,13 @@ public class Group
     public Currency Currency { get; set; } = Currency.USD;
 
     public int CreatedBy { get; set; }
+
+    /// <summary>
+    /// The id the creating client gave this group before the server saw it, unique per creator.
+    /// A create that carries one already stored answers with that group instead of making a
+    /// second. Null for groups created without one. See docs/adr/0008-offline-writes.md.
+    /// </summary>
+    public Guid? ClientId { get; set; }
     
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 

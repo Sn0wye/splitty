@@ -203,4 +203,84 @@ public sealed class OfflineWriteTests(ApiFactory factory)
         Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
         await ErrorResponseAssertions.AssertErrorAsync(editOfDeleted, HttpStatusCode.NotFound);
     }
+
+    // Creating a group.
+
+    private static object GroupBody(Guid? clientId, string name = "Lisbon") =>
+        new { name, description = "June", currency = "EUR", clientId };
+
+    private async Task<(ApiClient Client, int UserId)> SignedInAsync()
+    {
+        var user = await ApiClient.Create(factory).SignInAsync();
+        return (ApiClient.Create(factory, user.Token), user.Id);
+    }
+
+    private Task<int> GroupCountAsync(int userId) =>
+        factory.UseDbAsync(db => db.Group.CountAsync(g => g.CreatedBy == userId));
+
+    [Fact]
+    public async Task A_resent_group_create_answers_with_the_group_the_first_send_made()
+    {
+        var (client, userId) = await SignedInAsync();
+        var clientId = Guid.NewGuid();
+
+        var first = await client.ReadJsonAsync(await client.CreateGroupAsync(GroupBody(clientId)));
+        (await client.UpdateGroupAsync(Id(first), new { name = "Porto", currency = "BRL" })).EnsureSuccessStatusCode();
+        var resent = await client.ReadJsonAsync(await client.CreateGroupAsync(GroupBody(clientId)));
+
+        Assert.Equal(clientId, first.GetProperty("clientId").GetGuid());
+        Assert.Equal(Id(first), Id(resent));
+        // As it is now, not as it was sent.
+        Assert.Equal("Porto", resent.GetProperty("name").GetString());
+        Assert.Equal("BRL", resent.GetProperty("currency").GetString());
+        Assert.Single(resent.GetProperty("members").EnumerateArray());
+        Assert.Equal(1, await GroupCountAsync(userId));
+    }
+
+    // The second send reads no group, then waits while the first one saves.
+    [Fact]
+    public async Task Two_racing_sends_of_a_group_create_make_one_group_with_one_member()
+    {
+        var interceptor = new CommandInterceptor();
+        await using var gated = factory.WithInterceptor(interceptor);
+        var user = await ApiClient.Create(factory).SignInAsync();
+        var body = GroupBody(Guid.NewGuid());
+        var winner = ApiClient.Create(factory, user.Token);
+        var loser = ApiClient.Create(gated, user.Token);
+        JsonElement first = default;
+        interceptor.Before(
+            command => command.CommandText.Contains("INSERT INTO \"Group\""),
+            async () => first = await winner.ReadJsonAsync(await winner.CreateGroupAsync(body)));
+
+        var second = await loser.ReadJsonAsync(await loser.CreateGroupAsync(body));
+
+        await interceptor.Fired;
+        Assert.Equal(Id(first), Id(second));
+        Assert.Single(second.GetProperty("members").EnumerateArray());
+        Assert.Equal(1, await GroupCountAsync(user.Id));
+    }
+
+    [Fact]
+    public async Task Two_members_may_use_the_same_group_client_id()
+    {
+        var (ada, _) = await SignedInAsync();
+        var (bob, _) = await SignedInAsync();
+        var clientId = Guid.NewGuid();
+
+        var adas = await ada.ReadJsonAsync(await ada.CreateGroupAsync(GroupBody(clientId)));
+        var bobs = await bob.ReadJsonAsync(await bob.CreateGroupAsync(GroupBody(clientId)));
+
+        Assert.NotEqual(Id(adas), Id(bobs));
+    }
+
+    [Fact]
+    public async Task Creates_without_a_group_client_id_each_make_a_group()
+    {
+        var (client, userId) = await SignedInAsync();
+
+        (await client.CreateGroupAsync(GroupBody(null))).EnsureSuccessStatusCode();
+        (await client.CreateGroupAsync(GroupBody(null))).EnsureSuccessStatusCode();
+
+        Assert.Equal(2, await GroupCountAsync(userId));
+    }
 }

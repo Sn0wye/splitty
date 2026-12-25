@@ -60,5 +60,6 @@ public sealed class InviteAcceptanceTests
         public Task<Currency> GetCurrencyAsync(int groupId) => inner.GetCurrencyAsync(groupId);
         public Task<(int Id, ExpenseType Type)?> FindByClientIdAsync(int groupId, Guid clientId) =>
             inner.FindByClientIdAsync(groupId, clientId);
+        public Task<int?> FindGroupByClientIdAsync(int creatorId, Guid clientId) => throw new NotSupportedException();
     }
 }

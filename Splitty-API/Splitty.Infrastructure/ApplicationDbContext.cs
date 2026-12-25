@@ -94,6 +94,13 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                 .HasConversion<string>()
                 .HasDefaultValue(Domain.Entities.Currency.USD);
 
+            // Unique per creator, and only where a client sent one. The plain index stays for the
+            // foreign key: a partial one cannot serve it. See docs/adr/0008-offline-writes.md.
+            entity.HasIndex(g => g.CreatedBy);
+            entity.HasIndex(g => new { g.CreatedBy, g.ClientId })
+                .IsUnique()
+                .HasFilter("\"ClientId\" IS NOT NULL");
+
             entity.HasOne(g => g.CreatedByUser)
                 .WithMany()
                 .HasForeignKey(g => g.CreatedBy)
