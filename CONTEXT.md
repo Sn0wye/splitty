@@ -699,7 +699,7 @@ SwiftUI, `Views/` + `ViewModels/` + `Components/`, no third-party dependencies.
   `TokenRefresher`.
 - `TokenRefresher` — owns the stored credentials. Refreshes before a request when the access
   token's `exp` is within 60 seconds. One refresh runs at a time and concurrent callers await
-  it, because two refreshes with the same token look like reuse. Only a 401 from
+  it, because of two refreshes with the same token only one gets a pair. Only a 401 from
   `/auth/refresh` clears the credentials and posts `.unauthorizedError`; a network failure or
   5xx keeps them.
 - `CredentialStore` — saves, loads and clears `Credentials`, the access and refresh token as
