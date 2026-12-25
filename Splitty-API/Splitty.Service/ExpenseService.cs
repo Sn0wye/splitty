@@ -36,6 +36,7 @@ public class ExpenseService(
         var percentages = PercentagesFor(dto.SplitMode, dto.ExpenseSplits.Select(s => s.Percentage));
 
         EnsureNotPaymentCategory(dto.Category);
+        TextLength.Ensure(dto.Description, TextLimits.ExpenseDescription, "Description");
 
         ExpenseSplitInvariants.Ensure(
             ExpenseType.Expense,
@@ -245,6 +246,7 @@ public class ExpenseService(
         }
 
         EnsureNotPaymentCategory(dto.Category);
+        TextLength.Ensure(dto.Description, TextLimits.ExpenseDescription, "Description");
         await ClientWrites.EnsureCurrencyAsync(readModel, expense.GroupId, dto.Currency);
 
         // Read before the edit moves it: "following" means after where the expense was.
