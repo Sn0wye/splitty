@@ -113,6 +113,7 @@ struct GroupView: View {
                     detail(for: expenseId, currentUserId: currentUserId)
                 }
             }
+            .environment(\.currency, session.currency)
         }
         .navigationDestination(isPresented: $showingSettings) {
             if let group = session.group, let currentUserId {
@@ -450,6 +451,7 @@ struct GroupView: View {
         }
     }
 
+    /// Pushed screens, which do not inherit this view's `currency`.
     @ViewBuilder
     private func detail(for expenseId: Int, currentUserId: Int) -> some View {
         if let expense = session.expenses.first(where: { $0.id == expenseId })
@@ -462,12 +464,14 @@ struct GroupView: View {
                     currentUserId: currentUserId,
                     timelineExpenses: session.expenses
                 )
+                .environment(\.currency, session.currency)
             case .payment:
                 SettlementDetailView(
                     settlement: expense,
                     currentUserId: currentUserId,
                     session: session
                 )
+                .environment(\.currency, session.currency)
             }
         }
     }
