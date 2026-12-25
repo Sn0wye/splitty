@@ -61,6 +61,14 @@ class GroupsViewModel: ObservableObject {
     private var unsentNets: (writes: [PendingWrite], cents: [Int: Int]) = ([], [:])
     /// What the server confirmed while a read was out, whose answer may predate it.
     private var confirmedSinceRead: [([Group]) -> [Group]] = []
+    private var heldNets: [Int: HeldNet] = [:]
+
+    /// The member's net in a group after a confirmed write, and the ones shown before it.
+    private struct HeldNet {
+        let cents: Int
+        let past: Set<Int>
+        let confirmedAt: Date
+    }
 
     init(fetchGroups: @escaping () async throws -> [Group] = { try await GroupService.shared.getGroups() }) {
         self.fetchGroups = fetchGroups
@@ -131,31 +139,23 @@ class GroupsViewModel: ObservableObject {
         guard let outbox, self.outbox !== outbox else { return }
         self.outbox = outbox
         outboxEvents = outbox.events.sink { [weak self, weak outbox] event in
-            guard let self, let outbox, let change = change(by: event, in: outbox) else { return }
+            guard let self, let outbox else { return }
+            if case .confirmed(let write, _) = event, !write.changes.isEmpty {
+                return hold(write, in: outbox)
+            }
+            guard let change = change(by: event) else { return }
             confirmedSinceRead.append(change)
             readGroups = change(readGroups)
         }
     }
 
     /// What `event` does to the list, if anything.
-    private func change(by event: OutboxEvent, in outbox: Outbox) -> (([Group]) -> [Group])? {
+    private func change(by event: OutboxEvent) -> (([Group]) -> [Group])? {
         switch event {
         case .confirmed(let write, _) where write.isLeave:
             return { $0.filter { $0.id != write.groupId } }
         case .confirmed(let write, _) where write.changes.isEmpty:
             return { $0.map(write.applied(to:)) }
-        case .confirmed(let write, _):
-            // The saved list already counts it, from the rows the server has now.
-            guard let id = write.groupId, let shown = group(id), let saved = outbox.cache?.groups?.groups.first(where: { $0.id == id })
-            else { return nil }
-            let moved = saved.netBalanceCents - shown.netBalanceCents
-            return { groups in
-                groups.map { group in
-                    var group = group
-                    if group.id == id { group.netBalanceCents += moved }
-                    return group
-                }
-            }
         case .groupCreated(_, let group):
             return { groups in groups.contains { $0.id == group.id } ? groups : groups + [group] }
         default:
@@ -163,6 +163,34 @@ class GroupsViewModel: ObservableObject {
         }
     }
     
+    /// Shows the net `write` leaves. The server works its balances out after it answers a write,
+    /// so a read right behind one can return a figure from before it.
+    private func hold(_ write: PendingWrite, in outbox: Outbox) {
+        // The saved list already counts it, from the rows the server has now.
+        guard let index = readGroups.firstIndex(where: { $0.id == write.groupId }),
+              let saved = outbox.cache?.groups?.groups.first(where: { $0.id == write.groupId })
+        else { return }
+        let id = saved.id, before = readGroups[index].netBalanceCents
+        guard saved.netBalanceCents != before else { return }
+        readGroups[index].netBalanceCents = saved.netBalanceCents
+        heldNets[id] = HeldNet(
+            cents: saved.netBalanceCents, past: (heldNets[id]?.past ?? []).union([before]), confirmedAt: Date()
+        )
+    }
+
+    /// `group` as read, with the held net while the server still returns one from before it.
+    private func settled(_ group: Group) -> Group {
+        guard let held = heldNets[group.id], held.past.contains(group.netBalanceCents),
+              Date().timeIntervalSince(held.confirmedAt) < 60
+        else {
+            heldNets[group.id] = nil
+            return group
+        }
+        var group = group
+        group.netBalanceCents = held.cents
+        return group
+    }
+
     private func confirmedSinceRead(appliedTo groups: [Group]) -> [Group] {
         confirmedSinceRead.reduce(groups) { $1($0) }
     }
@@ -186,7 +214,7 @@ class GroupsViewModel: ObservableObject {
         defer { isLoading = false }
         confirmedSinceRead = []
         do {
-            let loaded = confirmedSinceRead(appliedTo: try await fetchGroups())
+            let loaded = confirmedSinceRead(appliedTo: try await fetchGroups()).map(settled)
             groups = Group.recentFirst(loaded, recentlyOpened: recentlyOpened)
             failure = nil
             savedAt = nil

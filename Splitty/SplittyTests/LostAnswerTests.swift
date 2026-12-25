@@ -270,6 +270,35 @@ struct LostAnswerTests {
         #expect(list.groups.map(\.netBalanceCents) == [1000])
     }
 
+    /// The server works its balances out after it answers a write, so the read right behind one
+    /// can still return the figure from before it.
+    @Test func theListKeepsTheFigureWhileTheServerStillReturnsTheOldOne() async {
+        saveCopies(rows: [dinner], net: -500, summary(1, 2, 500))
+        let outbox = launch()
+        let write = taxi(outbox)
+        server.createAnswers = [.failure(offline)]
+        _ = await outbox.submit(write)
+        var net = -500
+        let list = GroupsViewModel(fetchGroups: { [self] in [group(net: net)] })
+        list.follow(outbox)
+        await list.loadGroups(cache: cache)
+        server.createAnswers = [.success(stored(write, id: 70))]
+        outbox.resume()
+        await waitUntil { outbox.writes.isEmpty }
+
+        await list.loadGroups(cache: cache)
+        #expect(list.groups.map(\.netBalanceCents) == [1000])
+        #expect(cache.groups?.groups.map(\.netBalanceCents) == [1000])
+
+        // Once it has caught up its figure is the one to show, even back at an old one.
+        net = 700
+        await list.loadGroups(cache: cache)
+        #expect(list.groups.map(\.netBalanceCents) == [700])
+        net = -500
+        await list.loadGroups(cache: cache)
+        #expect(list.groups.map(\.netBalanceCents) == [-500])
+    }
+
     /// Saved online, but no read after it gets through: the rows and the figures still agree.
     @Test func whatWasJustSavedMovesTheFiguresWhenNoReadFollows() async {
         saveCopies(rows: [dinner], net: -500, summary(1, 2, 500))
