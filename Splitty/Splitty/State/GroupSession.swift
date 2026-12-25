@@ -62,6 +62,8 @@ final class GroupSession: ObservableObject {
 
     /// The rows the server last answered with, before anything this device adds to them.
     private var serverRows: [Expense] = []
+    /// Whether `serverRows` is an answer or a saved copy, rather than nothing yet.
+    private var hasServerRows = false
     /// Payments recorded through the server but not in its rows yet, under negative ids.
     private var pendingPayments: [Expense] = []
     private var pendingPaymentIds: Set<Int> { Set(pendingPayments.map(\.id)) }
@@ -175,6 +177,7 @@ final class GroupSession: ObservableObject {
         if isOnlyHere {
             serverGroup = outbox?.unsentGroup(groupId)
             latestSummary = .settled
+            hasServerRows = true
             hasLoadedExpenses = true
         }
         if let snapshot = cache?.snapshot(groupId: groupId) {
@@ -644,7 +647,7 @@ final class GroupSession: ObservableObject {
             // way a payment made online is held, until the next settled read.
             let before = settledRows
             keep(write, stored: stored)
-            let moved = hasLoadedExpenses ? LedgerMath.move(from: before, to: settledRows) : write.nets
+            let moved = hasServerRows ? LedgerMath.move(from: before, to: settledRows) : write.nets
             if let me = outbox?.userId, let mine = moved[me], mine != 0 {
                 serverGroup?.netBalanceCents += mine
                 pendingNetAdjustmentCents += mine
@@ -696,6 +699,7 @@ final class GroupSession: ObservableObject {
 
     private func publishExpenses(_ loadedExpenses: [Expense]) {
         serverRows = loadedExpenses
+        hasServerRows = true
         for (id, pending) in Array(pendingRows) {
             if let stored = loadedExpenses.first(where: { $0.id == id }),
                pending.matches(stored) || pending.isSuperseded(by: stored) {
@@ -744,7 +748,7 @@ final class GroupSession: ObservableObject {
         let rows = queued.reduce(settled) { RecurringProjection.applying(named($1), to: $0) }
         let nets = queued.isEmpty ? [:]
             // With no rows to compare, each write says what it changes itself.
-            : hasLoadedExpenses ? LedgerMath.move(from: settled, to: rows)
+            : hasServerRows ? LedgerMath.move(from: settled, to: rows)
             : queued.reduce(into: [:]) { $0 = LedgerMath.adding($0, $1.nets) }
         if nets != queuedNets { queuedNets = nets }
         guard rows != expenses else { return }
