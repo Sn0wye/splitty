@@ -341,15 +341,15 @@ public class ExpenseService(
         TimeZoneInfo? zone,
         RecurringEnd? end)
     {
-        var later = await expenseRepository.GetAddedAfterAsync(recurringExpenseId, originalDate);
+        var added = await expenseRepository.GetAddedAsync(recurringExpenseId);
         var recurring = await recurringExpenseRepository.GetForUpdateAsync(recurringExpenseId)
             ?? throw new KeyNotFoundException("Recurring expense not found");
 
         var frequency = repeat is { } r ? RecurringExpenses.FrequencyOf(r) : recurring.Frequency;
 
         var removed = frequency is { } f
-            ? RestartFrom(recurring, expense, originalDate, f, zone, end, later)
-            : later;
+            ? RestartFrom(recurring, expense, originalDate, f, zone, end, added)
+            : added.Where(e => e.Id != expense.Id && DateOf(e) > originalDate).ToList();
 
         await expenseRepository.InTransactionAsync(async () =>
         {
@@ -363,10 +363,17 @@ public class ExpenseService(
     /// <summary>
     /// Restarts <paramref name="recurring"/> from <paramref name="expense"/>'s values, day,
     /// <paramref name="frequency"/> and, when one is given, <paramref name="newZone"/>, and
-    /// rewrites the <paramref name="later"/> expenses onto the new days. Each keeps its place:
-    /// the nth repeat after this expense stays the nth, so one deleted on its own stays a gap
-    /// rather than being added again. A place whose new day is not due yet is dropped, since
-    /// nothing is added before it is due. Returns the expenses to delete.
+    /// rewrites the later of the <paramref name="added"/> expenses onto the new days. Each keeps
+    /// its place: the nth repeat after this expense stays the nth, so one deleted on its own
+    /// stays a gap rather than being added again. A place whose new day is not due yet is
+    /// dropped, since nothing is added before it is due. Returns the expenses to delete.
+    ///
+    /// Later means dated after this expense was. One moved there on its own, whose place is
+    /// before this expense, takes the new values and keeps its date: no new day is its own.
+    ///
+    /// The start stays where it was when this expense is on a day a shorter month cut short and
+    /// neither its date nor the frequency changed. 30 September is where the 31st fell, not a
+    /// day the member chose, so October goes back to the 31st.
     ///
     /// An expense it added is stored as local midnight of its day in its zone. A new zone
     /// keeps this expense and the later ones on their days and moves them to that midnight,
@@ -383,18 +390,17 @@ public class ExpenseService(
         RepeatFrequency frequency,
         TimeZoneInfo? newZone,
         RecurringEnd? end,
-        List<Expense> later)
+        List<Expense> added)
     {
         var oldZone = TimeZoneInfo.FindSystemTimeZoneById(recurring.TimeZone);
         var zone = newZone ?? oldZone;
         var originalDay = LocalCalendar.DayOf(originalDate, oldZone);
 
-        // The places after this expense that were already added, under the old values.
-        var oldDays = RecurringDueDays.DueDaysBetween(
-            recurring.StartDate,
-            recurring.Frequency,
-            originalDay,
-            recurring.AddedThrough).ToList();
+        // Read under the old values, before the edit moved this expense.
+        var places = RecurringPlaces.Of(
+            recurring,
+            added.Select(e => (e, e.Id == expense.Id ? originalDate : DateOf(e))));
+        var following = places.Where(p => p.Due > originalDate && p.Expense?.Id != expense.Id).ToList();
 
         // Clients resend the date they were given, so only a different instant is a pick, and
         // a pick is the day the member chose where they are: the zone they sent. An unchanged
@@ -406,9 +412,23 @@ public class ExpenseService(
         // Checked before the recurring expense is touched, so a refusal changes nothing.
         EnsureEndNotBeforeStart(startDay, endsOn);
 
+        // This expense's own place counted from the start: 0 when it becomes the start.
+        var fromStart = moved || frequency != recurring.Frequency
+            ? 0
+            : RecurringDueDays.ShortenedPlace(recurring.StartDate, frequency, originalDay);
+
+        if (fromStart == 0)
+        {
+            recurring.StartDate = startDay;
+            recurring.EarlierPlaces = places
+                .Where(p => p.Expense?.Id != expense.Id)
+                .Except(following)
+                .Select(p => p.Due)
+                .ToList();
+        }
+
         RecurringExpenses.CopyFrom(recurring, expense);
         recurring.Frequency = frequency;
-        recurring.StartDate = startDay;
         recurring.EndsOn = endsOn;
         recurring.UpdatedAt = DateTime.UtcNow;
 
@@ -419,35 +439,43 @@ public class ExpenseService(
         }
 
         var today = LocalCalendar.DayOf(timeProvider.GetUtcNow(), zone);
-        var kept = Enumerable.Range(1, oldDays.Count)
-            .Select(n => RecurringDueDays.DueDay(recurring.StartDate, frequency, n))
+        var kept = Enumerable.Range(1, following.Count)
+            .Select(NewDay)
             .TakeWhile(day => day <= today && (endsOn is null || day <= endsOn))
             .Count();
 
         // Covers the gaps too, so catch-up adds only places that were never added.
-        recurring.AddedThrough = RecurringDueDays.DueDay(recurring.StartDate, frequency, kept);
+        recurring.AddedThrough = NewDay(kept);
 
         var removed = new List<Expense>();
 
-        foreach (var laterExpense in later)
+        foreach (var laterExpense in added.Where(e => e.Id != expense.Id && DateOf(e) > originalDate))
         {
-            // An expense moved off its day on its own counts as the latest place on or before it.
-            var day = LocalCalendar.DayOf(DateOf(laterExpense), oldZone);
-            var place = Math.Max(1, oldDays.Count(d => d <= day));
+            // 0 when it has no place after this expense.
+            var place = following.FindIndex(p => p.Expense?.Id == laterExpense.Id) + 1;
+            var date = place == 0
+                ? DateOf(laterExpense)
+                : LocalCalendar.MidnightUtc(NewDay(place), zone);
 
-            if (place > kept)
+            // An end the edit set also ends the ones keeping their date.
+            var dropped = place > kept
+                || (place == 0 && end?.EndsOn is { } last && LocalCalendar.DayOf(date, zone) > last);
+
+            if (dropped)
             {
                 removed.Add(laterExpense);
                 continue;
             }
 
-            var newDay = RecurringDueDays.DueDay(recurring.StartDate, frequency, place);
-            RecurringExpenses.CopyTo(laterExpense, recurring, LocalCalendar.MidnightUtc(newDay, zone));
+            RecurringExpenses.CopyTo(laterExpense, recurring, date);
             laterExpense.UpdatedAt = DateTime.UtcNow;
             laterExpense.Version++;
         }
 
         return removed;
+
+        // The nth due day after this expense, which is the 0th.
+        DateOnly NewDay(int n) => RecurringDueDays.DueDay(recurring.StartDate, frequency, fromStart + n);
     }
 
     /// <summary>
@@ -480,6 +508,7 @@ public class ExpenseService(
             Frequency = frequency,
             StartDate = start,
             AddedThrough = start,
+            EarlierPlaces = [],
             EndsOn = endsOn,
             TimeZone = zone.Id
         };
