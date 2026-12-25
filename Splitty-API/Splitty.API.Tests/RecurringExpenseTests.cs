@@ -1,7 +1,9 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Splitty.API.Tests;
 
@@ -463,6 +465,118 @@ public sealed class RecurringExpenseTests : IDisposable
         Assert.Equal(10m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
     }
 
+    // The delete also removes the recurring expense and the splits, which the edit's new rows
+    // point at. An edit that lost to it is a 404 when its expense is gone, and a 409 with the row
+    // when it is still there (docs/adr/0008-offline-writes.md).
+    [Theory]
+    [InlineData(1, "following", ReadsRecurring, HttpStatusCode.NotFound)]
+    [InlineData(1, "following", SavesAnExpense, HttpStatusCode.NotFound)]
+    [InlineData(2, "following", SavesAnExpense, HttpStatusCode.NotFound)]
+    [InlineData(0, "following", ReadsRecurring, HttpStatusCode.Conflict)]
+    [InlineData(0, "following", SavesAnExpense, HttpStatusCode.Conflict)]
+    [InlineData(1, "this", SavesAnExpense, HttpStatusCode.NotFound)]
+    [InlineData(2, "this", SavesAnExpense, HttpStatusCode.NotFound)]
+    public async Task An_edit_that_lost_to_a_following_delete_says_so_and_saves_nothing(
+        int edited, string scope, string statement, HttpStatusCode answer)
+    {
+        var group = await WeeklyThroughAsync(Now.AddDays(21));
+        var ids = (await group.ExpensesAsync()).OrderBy(DayOf).Select(Id).ToList();
+
+        var response = await WhileAsync(group, statement,
+            guest => guest.DeleteExpenseAsync(group.Id, ids[1], "following"),
+            owner => owner.UpdateExpenseAsync(group.Id, ids[edited], scope,
+                new { description = "Edited", amount = 30m, splitMode = "equal", splits = Splits(group, 15m) }));
+
+        Assert.Equal(answer, response.StatusCode);
+        if (answer == HttpStatusCode.Conflict) Assert.Equal(ids[0], await ConflictingIdAsync(response));
+        await OnlyTheFirstIsLeftAsync(group);
+    }
+
+    // Two writes that hold rows the other one needs: the database ends one of them, whole.
+    [Theory]
+    [InlineData("delete", "following", "DELETE FROM \"Expense\"")]
+    [InlineData("delete", "following", "DELETE FROM \"RecurringExpense\"")]
+    [InlineData("delete", "this", "DELETE FROM \"Expense\"")]
+    [InlineData("edit", "following", SavesAnExpense)]
+    [InlineData("edit", "this", SavesAnExpense)]
+    public async Task A_deadlock_is_a_lost_race(string write, string scope, string statement)
+    {
+        var group = await WeeklyThroughAsync(Now.AddDays(7));
+        var ids = (await group.ExpensesAsync()).OrderBy(DayOf).Select(Id).ToList();
+        await _factory.WaitForSettledAsync(group.Id);
+        var interceptor = new CommandInterceptor();
+        using var host = _factory.WithInterceptor(interceptor);
+        host.Services.GetRequiredService<TestClock>().Set(Now.AddDays(7));
+        var owner = ApiClient.Create(host, group.OwnerToken);
+        var ended = false;
+        interceptor.Before(command => command.CommandText.Contains(statement), () =>
+        {
+            ended = true;
+            throw new PostgresException("deadlock detected", "ERROR", "ERROR", PostgresErrorCodes.DeadlockDetected);
+        });
+
+        var response = await (write == "delete"
+            ? owner.DeleteExpenseAsync(group.Id, ids[1], scope)
+            : owner.UpdateExpenseAsync(group.Id, ids[1], scope, new { description = "Edited" }));
+
+        Assert.True(ended);
+        await host.WaitForSettledAsync(group.Id);
+        if (write == "delete")
+        {
+            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+            Assert.Equal(ids[0], Id(Assert.Single(await group.ExpensesAsync())));
+        }
+        else
+        {
+            Assert.Equal(ids[1], await ConflictingIdAsync(response));
+            Assert.All(await group.ExpensesAsync(), e => Assert.Equal("Rent", e.GetProperty("description").GetString()));
+        }
+    }
+
+    /// The id of the row a version conflict carries.
+    private static async Task<int> ConflictingIdAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("version_conflict", error.GetProperty("code").GetString());
+        return Id(error.GetProperty("expense"));
+    }
+
+    [Fact]
+    public async Task Removing_a_member_whose_recurring_expense_is_being_deleted_is_done_again_after_a_deadlock()
+    {
+        var group = await WeeklyThroughAsync(Now);
+        (await group.Guest.SettleUpAsync(group.Id, new { withUserId = group.OwnerId, amount = 10m })).EnsureSuccessStatusCode();
+        await _factory.WaitForSettledAsync(group.Id);
+        var interceptor = new CommandInterceptor();
+        using var host = _factory.WithInterceptor(interceptor);
+        host.Services.GetRequiredService<TestClock>().Set(Now);
+        var ended = false;
+        interceptor.Before(command => command.CommandText.Contains("DELETE FROM \"RecurringExpense\""), () =>
+        {
+            ended = true;
+            throw new PostgresException("deadlock detected", "ERROR", "ERROR", PostgresErrorCodes.DeadlockDetected);
+        });
+
+        var removed = await ApiClient.Create(host, group.OwnerToken).RemoveMemberAsync(group.Id, group.GuestId);
+
+        Assert.True(ended);
+        Assert.Equal(HttpStatusCode.NoContent, removed.StatusCode);
+        Assert.False(await _factory.UseDbAsync(db => db.RecurringExpense.AnyAsync(r => r.GroupId == group.Id)));
+    }
+
+    private async Task OnlyTheFirstIsLeftAsync(GroupFixture group)
+    {
+        await group.OpenAsync();
+        var left = Assert.Single(await group.ExpensesAsync());
+        Assert.Equal(Day(2030, 1, 15), DayOf(left));
+        Assert.Equal("Rent", left.GetProperty("description").GetString());
+        Assert.Equal(1, left.GetProperty("version").GetInt32());
+        Assert.False(await _factory.UseDbAsync(db => db.RecurringExpense.AnyAsync(r => r.GroupId == group.Id)));
+        await _factory.WaitForSettledAsync(group.Id);
+        Assert.Equal(10m, (await group.Owner.ReadSummaryAsync(group.Id)).AmountOwedBy(group.OwnerId, group.GuestId));
+    }
+
     // Stopping deletes the later ones too. It is an edit, so it is refused rather than redone,
     // unless the expense was added before it read anything that says so.
     [Theory]
@@ -622,6 +736,7 @@ public sealed class RecurringExpenseTests : IDisposable
     private const string ReadsRecurring = "FROM \"RecurringExpense\"";
     private const string ReadsAdded = "\"RecurringExpenseId\" = @";
     private const string ReadsDue = "WHERE r.\"GroupId\" = @";
+    private const string SavesAnExpense = "UPDATE \"Expense\"";
     private const string AddsAnExpense = "INSERT INTO \"Expense\" (";
 
     /// <summary>

@@ -51,8 +51,13 @@ and a few error codes, and the client decides the rest.
 Deletion is permanent and any member may delete anything. When a delete and an edit cross,
 the delete wins in both directions. A delete never sends a version, and one that loses the
 concurrency race to an edit deletes the row anyway. A "this and following" delete also takes
-an expense that catch-up adds while it runs. An edit of a deleted row is a `404`.
-Expense ids are never reused, so the client reads that `404` as "someone deleted this" and
+an expense that catch-up adds while it runs. An edit of a deleted row is a `404`, also when the
+delete lands while the edit is being saved. When only the recurring expense is gone and the edited
+row is still there, as after a "this and following" delete from a later one, a "this and following"
+edit is a `409 version_conflict` with the row.
+Two writes that each hold rows the other needs deadlock, and Postgres ends one of them whole: a
+delete is then done again, and an edit is refused like any that lost a race. Expense ids are never
+reused, so the client reads that `404` as "someone deleted this" and
 offers to record its edit as a new expense, which is a new row and not a restore.
 
 Asking the deleting member instead was considered. The question would reach them hours later,

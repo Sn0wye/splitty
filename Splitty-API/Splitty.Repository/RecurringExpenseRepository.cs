@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using Splitty.Domain.Entities;
 using Splitty.Infrastructure;
 using Splitty.Repository.Interfaces;
@@ -27,21 +26,25 @@ public class RecurringExpenseRepository(ApplicationDbContext context) : IRecurri
         {
             await context.SaveChangesAsync();
         }
-        // Moved, or gone: the insert may reach the missing row before the update does.
-        catch (DbUpdateException ex) when (ex is DbUpdateConcurrencyException
-                                           || ex.InnerException is PostgresException
-                                           {
-                                               SqlState: PostgresErrorCodes.ForeignKeyViolation
-                                           })
+        catch (Exception ex) when (ex.IsLostRace())
         {
             context.ChangeTracker.Clear();
             throw new ConcurrentEditException(ex);
         }
     }
 
-    public Task DeleteForMemberAsync(int groupId, int userId) =>
-        context.RecurringExpense
-            .Where(r => r.GroupId == groupId
-                && (r.PaidBy == userId || r.Splits.Any(s => s.UserId == userId)))
-            .ExecuteDeleteAsync();
+    public async Task<int> DeleteForMemberAsync(int groupId, int userId)
+    {
+        try
+        {
+            return await context.RecurringExpense
+                .Where(r => r.GroupId == groupId
+                    && (r.PaidBy == userId || r.Splits.Any(s => s.UserId == userId)))
+                .ExecuteDeleteAsync();
+        }
+        catch (Exception ex) when (ex.IsLostRace())
+        {
+            throw new ConcurrentEditException(ex);
+        }
+    }
 }

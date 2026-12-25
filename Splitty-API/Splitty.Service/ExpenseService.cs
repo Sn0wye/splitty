@@ -332,8 +332,9 @@ public class ExpenseService(
         }
         catch (ConcurrentEditException)
         {
-            // Another edit, or a catch-up that added an expense this one never read, saved
-            // between its read and its save. Nothing was written.
+            // Another edit or delete, or a catch-up that added an expense this one never read,
+            // saved between its read and its save. Nothing was written. An expense that is gone
+            // makes this read a 404.
             throw RefusalException.VersionConflict(
                 await readModel.GetExpenseAsync(expense.GroupId, expense.Id, userId));
         }
@@ -365,8 +366,9 @@ public class ExpenseService(
         RecurringEnd? end)
     {
         // First, so that an expense catch-up adds after this read makes the save fail.
+        // One that is gone was deleted since the expense was read, which may still be there.
         var recurring = await recurringExpenseRepository.GetForUpdateAsync(recurringExpenseId)
-            ?? throw new KeyNotFoundException("Recurring expense not found");
+            ?? throw new ConcurrentEditException();
         var added = await expenseRepository.GetAddedAsync(recurringExpenseId);
 
         var frequency = repeat is { } r ? RecurringExpenses.FrequencyOf(r) : recurring.Frequency;

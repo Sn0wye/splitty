@@ -63,7 +63,7 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
     public async Task<Expense> UpdateAsync(Expense expense)
     {
         context.Expense.Update(expense);
-        await SaveOrThrowConcurrentAsync();
+        await OrThrowConcurrentAsync(() => context.SaveChangesAsync());
 
         return expense;
     }
@@ -76,7 +76,7 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
         {
             await context.SaveChangesAsync();
         }
-        catch (DbUpdateConcurrencyException)
+        catch (Exception ex) when (ex.IsLostRace())
         {
             // An edit landed between the read and this delete. A delete wins over any edit
             // (docs/adr/0008-offline-writes.md), so the row goes whatever its version is now.
@@ -101,16 +101,16 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
     {
         context.Expense.RemoveRange(removed);
 
-        await SaveOrThrowConcurrentAsync();
+        await OrThrowConcurrentAsync(() => context.SaveChangesAsync());
 
         if (stopped is null) return;
 
         // Catch-up moves AddedThrough with every expense it adds, so this matches no row when it
         // added one the caller never read. A catch-up still saving is waited for first.
         // What it added before stays, unlinked by the foreign key's SET NULL.
-        var deleted = await context.RecurringExpense
+        var deleted = await OrThrowConcurrentAsync(() => context.RecurringExpense
             .Where(r => r.Id == stopped.Id && r.AddedThrough == stopped.AddedThrough)
-            .ExecuteDeleteAsync();
+            .ExecuteDeleteAsync());
 
         if (deleted == 0)
         {
@@ -119,13 +119,13 @@ public class ExpenseRepository(ApplicationDbContext context): IExpenseRepository
         }
     }
 
-    private async Task SaveOrThrowConcurrentAsync()
+    private async Task<int> OrThrowConcurrentAsync(Func<Task<int>> write)
     {
         try
         {
-            await context.SaveChangesAsync();
+            return await write();
         }
-        catch (DbUpdateConcurrencyException ex)
+        catch (Exception ex) when (ex.IsLostRace())
         {
             context.ChangeTracker.Clear();
             throw new ConcurrentEditException(ex);

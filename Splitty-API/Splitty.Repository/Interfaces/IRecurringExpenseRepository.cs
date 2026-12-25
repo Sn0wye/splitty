@@ -23,5 +23,5 @@ public interface IRecurringExpenseRepository
 
     /// Deletes every recurring expense in the group that <paramref name="userId"/> pays for
     /// or shares in.
-    Task DeleteForMemberAsync(int groupId, int userId);
+    Task<int> DeleteForMemberAsync(int groupId, int userId);
 }
