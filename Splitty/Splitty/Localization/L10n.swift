@@ -887,6 +887,10 @@ enum L10n {
         static var problemDeleted: String {
             text("sync.problem_deleted", default: "Someone deleted this before your edit arrived.")
         }
+        /// For a new expense or payment: the server had it already.
+        static var problemDeletedSaved: String {
+            text("sync.problem_deleted_saved", default: "This was saved, but someone deleted it afterwards.")
+        }
         static func problemOverCap(_ amount: String) -> String {
             format("sync.problem_over_cap", default: "More than is owed now. The most you can record is %@.", amount)
         }

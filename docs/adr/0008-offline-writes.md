@@ -184,6 +184,28 @@ own. The rules:
 and the group is read before the resend, the row comes back under the same `clientId`. The
 client takes it as the answer: it shows once, counts once, and is not sent again.
 
+**Save as new keeps what the member last saw.** A create, a payment or an edit whose row someone
+deleted waits in **Unsent changes**, which says what happened: a new row was saved and then
+deleted, or the row was deleted before the edit arrived. **Save as new** makes one new write under
+a new `clientId`, because the server refuses the old one for good. A create or a payment keeps its
+place in the queue, and an edit becomes a create at the end of it. The rules:
+
+- **The changes queued behind it go into the new row**, so it has the amounts and the text on the
+  screen. An "only this" edit of a repeating expense stays queued behind the new one, for the same
+  reason it is never folded into a create. So does everything after a queued change of currency.
+- **A create that repeats still repeats**, from the date it had. If that is more than 30 days ago
+  the server refuses it like any late create, and **Start today** moves it.
+- **An edit of "this and following" repeats too, but only when the recurring expense is gone.**
+  While the group's saved rows still show it repeating, the new row is a plain expense, or the
+  group would pay twice each time.
+- **A delete queued behind the write settles it.** The row is gone on both sides, so both writes
+  are dropped and the member is not asked. Deleting only the first expense of a new repeating
+  create still asks, because the repeats were to stay.
+
+One case is not covered. When someone deletes only the first expense of a new repeating create, its
+repeats go on, and nothing on the rows says which create they came from. Saving it as new then
+starts a second recurring expense, which the member sees in Plans.
+
 **A confirmed write stays on the device until a read returns it.** The saved rows, summary,
 group and list are updated when the write is confirmed, so an app killed before the next read
 opens on what was sent. The server works its balances out after it answers, so a read right

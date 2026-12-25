@@ -392,6 +392,120 @@ final class Outbox: ObservableObject {
         return changed
     }
 
+    /// Records again, as a new row, what `id` was to save on one another member deleted. A delete
+    /// is never undone, so it goes out under an id of its own. It carries every later change made
+    /// here to the same row: what the member saw is what is saved. Returns the row it shows.
+    func saveAsNew(_ id: UUID, in group: Group?) -> Expense? {
+        guard sendingId != id, let index = writes.firstIndex(where: { $0.id == id }) else { return nil }
+        return writes[index].addsRow ? recordAgain(at: index) : recordEdited(at: index, in: group)
+    }
+
+    /// A create, in its own place in the queue: what was made on its row still follows it.
+    private func recordAgain(at index: Int) -> Expense? {
+        let refused = writes[index]
+        var write = PendingWrite(
+            id: UUID(), groupId: refused.groupId, action: refused.action, createdAt: refused.createdAt
+        )
+        guard let row = write.row else { return nil }
+        var next = index + 1
+        while next < writes.endIndex {
+            let later = writes[next]
+            // The same limits as when a change is made (`merge`).
+            if later.relabels, later.groupId == write.groupId { break }
+            guard later.touches(row.id) else { next += 1; continue }
+            guard let folded = Self.folding(later.action, into: write) else { break }
+            write.action = folded
+            writes.remove(at: next)
+        }
+        switch write.action {
+        case .createExpense(var request, var row):
+            request.clientId = write.id
+            row.clientId = write.id
+            write.action = .createExpense(request, row: row)
+        case .settle(let draft, var row):
+            row.clientId = write.id
+            write.action = .settle(draft, row: row)
+        default:
+            break
+        }
+        stopWaitingAside(refused.id)
+        writes[index] = write
+        persist()
+        drain()
+        return write.row
+    }
+
+    /// An edit, as the row it and the later ones left here.
+    private func recordEdited(at index: Int, in group: Group?) -> Expense? {
+        let refused = writes[index]
+        let edits = [refused] + writes[(index + 1)...].filter { $0.row?.id == refused.row?.id }
+        guard let edited = edits.last?.row, let groupId = refused.groupId else { return nil }
+        let repeats = repeats(of: edited, after: edits)
+        let currency = group?.currency ?? refused.currency ?? .usd
+        let members = group?.members ?? []
+        let clientId = UUID()
+        for write in edits.reversed() { discard(write.id) }
+
+        let action: PendingWrite.Action
+        if edited.type == .payment {
+            guard let payee = edited.peer, let date = edited.effectiveDate else { return nil }
+            let draft = SettleDraft(payeeId: payee.id, amountCents: Money.cents(from: edited.amount), date: date,
+                                    currency: currency, payerId: edited.paidBy)
+            action = .settle(draft, row: PendingRows.payment(
+                draft, payerId: edited.paidBy, id: makeLocalId(), groupId: groupId, clientId: clientId, members: members
+            ))
+        } else {
+            let request = NewExpenseRequest(
+                groupId: groupId,
+                description: edited.description,
+                amountCents: Money.cents(from: edited.amount),
+                paidBy: edited.paidBy,
+                date: edited.effectiveDate,
+                category: edited.category,
+                splitMode: edited.splitMode ?? .custom,
+                splits: ExpenseSplitRequest.all(of: edited),
+                repeats: repeats,
+                clientId: clientId,
+                currency: currency
+            )
+            action = .createExpense(request, row: PendingRows.expense(
+                from: request, id: makeLocalId(), clientId: clientId,
+                recurringId: repeats == nil ? nil : makeLocalId(), members: members
+            ))
+        }
+        let write = PendingWrite(id: clientId, groupId: groupId, action: action)
+        enqueue(write)
+        return write.row
+    }
+
+    /// How `edited` repeats once it is a new row. An edit of it alone never said anything about the
+    /// repeats, and neither starts them again while the group still has them: the expense is one
+    /// plain expense then.
+    private func repeats(of edited: Expense, after edits: [PendingWrite]) -> RepeatStart? {
+        let zone = edits.compactMap { edit -> String? in
+            guard case .editFollowing(let request, _, _, _) = edit.action,
+                  case .following(_, let timeZone, _) = request.reach else { return nil }
+            return timeZone
+        }.last
+        guard let zone, let frequency = edited.repeatFrequency, let series = edited.recurringExpenseId else { return nil }
+        let rows = cache?.snapshot(groupId: edited.groupId)?.expenses ?? []
+        // Rows read before the delete say nothing about what it left.
+        let isCurrent = !rows.contains { $0.id == edited.id }
+        if isCurrent, rows.contains(where: { $0.recurringExpenseId == series }) { return nil }
+        return RepeatStart(frequency: frequency, timeZone: zone, endsOn: edited.endsOn)
+    }
+
+    /// Whether the member deleted here, behind `write`, all that it was to save. Then another
+    /// member having deleted it too leaves nothing to ask.
+    private func isDeletedHere(_ write: PendingWrite) -> Bool {
+        guard let row = write.row,
+              let last = writes.last(where: { $0.id != write.id && $0.touches(row.id) }), last.isDelete else { return false }
+        // Deleting only the first of a new repeating expense keeps the rest of it.
+        if case .createExpense(let request, _) = write.action, request.repeats != nil,
+           case .deleteExpense = last.action { return false }
+        return true
+    }
+
     /// Sends a refused leave or removal again. It goes behind what the member has done since,
     /// such as the payment that settled the balance.
     func tryAgain(_ id: UUID) {
@@ -766,6 +880,7 @@ final class Outbox: ObservableObject {
                         writes[index].mayHaveLanded = false
                         persist()
                     }
+                    if problem == .deletedElsewhere, isDeletedHere(next) { discard(next.id) }
                     // Left before it was sent, and the server never made it: nothing is left to do.
                     if let group = next.newGroup, isLeaving(group.id) { dropGroup(group.id) }
                     resume(next.id, with: .queued)
