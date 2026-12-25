@@ -51,6 +51,23 @@ internal sealed class LedgerRepository(ApplicationDbContext context) : ILedgerRe
             .Select(pair => new PairwisePosition<int>(pair.Key.PaidBy, pair.Key.UserId, pair.Sum(s => Math.Abs(s.Amount))))
             .ToListAsync(cancellationToken);
 
+    public async Task InReplayTransactionAsync(int groupId, Func<Task> replay, CancellationToken cancellationToken)
+    {
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+
+        // An advisory lock rather than the Group row's, so marking the group pending, which
+        // every money write does, never waits for a replay to read the rows.
+        await context.Database.ExecuteSqlAsync(
+            $"SELECT pg_advisory_xact_lock({ReplayLock}, {groupId})", cancellationToken);
+
+        await replay();
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// Tells the replay's advisory locks from any other kind added later.
+    private const int ReplayLock = 1;
+
     public async Task WriteReplayAsync(
         int groupId,
         int generation,
@@ -58,8 +75,6 @@ internal sealed class LedgerRepository(ApplicationDbContext context) : ILedgerRe
         IReadOnlyCollection<SimplifiedDebt> debts,
         CancellationToken cancellationToken)
     {
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-
         await StageBalancesAsync(groupId, balances, cancellationToken);
 
         await context.SimplifiedDebt.Where(d => d.GroupId == groupId).ExecuteDeleteAsync(cancellationToken);
@@ -72,8 +87,6 @@ internal sealed class LedgerRepository(ApplicationDbContext context) : ILedgerRe
         await context.Group
             .Where(g => g.Id == groupId && g.BalancesPendingGeneration == generation)
             .ExecuteUpdateAsync(setters => setters.SetProperty(g => g.BalancesPending, false), cancellationToken);
-
-        await transaction.CommitAsync(cancellationToken);
     }
 
     /// <summary>

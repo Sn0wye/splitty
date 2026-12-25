@@ -30,9 +30,17 @@ internal interface ILedgerRepository
     Task<List<PairwisePosition<int>>> GetPositionsAsync(int groupId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Writes a replay's result in one transaction: inserts new pairs, updates changed pairs,
-    /// zeroes pairs that disappeared, replaces the simplified debts, and clears the pending
-    /// flag only if the group is still at <paramref name="generation"/>. A throw writes nothing.
+    /// Runs <paramref name="replay"/> in one transaction, once no other replay of the group is
+    /// running on any host using this database. It must read the rows inside, so what it writes
+    /// is never older than what the replay before it wrote. A throw writes nothing.
+    /// </summary>
+    Task InReplayTransactionAsync(int groupId, Func<Task> replay, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Writes a replay's result: inserts new pairs, updates changed pairs, zeroes pairs that
+    /// disappeared, replaces the simplified debts, and clears the pending flag only if the
+    /// group is still at <paramref name="generation"/>. Called inside
+    /// <see cref="InReplayTransactionAsync"/>.
     /// </summary>
     Task WriteReplayAsync(
         int groupId,

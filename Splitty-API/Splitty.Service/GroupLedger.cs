@@ -24,11 +24,15 @@ namespace Splitty.Service;
 /// then writes balances, simplified debts and the clear in one transaction. The clear matches
 /// only the message's generation, so a write landing mid-replay keeps the group pending for
 /// its own message.</item>
+/// <item>A message that fails is queued again after a delay that doubles from one second up to
+/// five minutes, until it succeeds or a newer write supersedes it. The worker serves other
+/// groups meanwhile.</item>
 /// <item>Groups still pending when the API stopped are re-requested on start.</item>
 /// </list>
 ///
 /// The replay is internal to this assembly and reached only through here, which is what keeps
-/// it single-caller (invariant 4) without a unique index on the balance triple.
+/// it single-caller (invariant 4) without a unique index on the balance triple. Each API host
+/// has its own queue and worker, so the replay also locks the group in the database.
 /// </summary>
 internal sealed class GroupLedger(
     ILedgerRepository ledgerRepository,
@@ -74,13 +78,30 @@ internal sealed class GroupLedger(
 
     public async Task ProcessAsync(LedgerRequest request, CancellationToken cancellationToken = default)
     {
-        var current = await ledgerRepository.GetPendingGenerationAsync(request.GroupId, cancellationToken);
+        try
+        {
+            var current = await ledgerRepository.GetPendingGenerationAsync(request.GroupId, cancellationToken);
 
-        // Superseded, or the group is gone.
-        if (current != request.Generation) return;
+            // Superseded, or the group is gone.
+            if (current != request.Generation) return;
 
-        await replay.ReplayAsync(request.GroupId, request.Generation, cancellationToken);
+            await replay.ReplayAsync(request.GroupId, request.Generation, cancellationToken);
+        }
+        catch when (!cancellationToken.IsCancellationRequested)
+        {
+            RetryLater(new LedgerRequest(request.GroupId, request.Generation, request.Failures + 1));
+            throw;
+        }
     }
+
+    // The same generation, not a new request: a write that lands meanwhile supersedes the
+    // retry like any other message, so a group never has more than one that will replay.
+    private void RetryLater(LedgerRequest request) =>
+        _ = Task.Delay(RetryDelay(request.Failures))
+            .ContinueWith(_ => queue.Writer.TryWrite(request), TaskScheduler.Default);
+
+    internal static TimeSpan RetryDelay(int failures) =>
+        TimeSpan.FromSeconds(Math.Min(Math.Pow(2, failures - 1), 300));
 
     /// <summary>Re-requests every group left pending, by a stop mid-replay or a migration backfill.</summary>
     public async Task RequeuePendingAsync(CancellationToken cancellationToken)
