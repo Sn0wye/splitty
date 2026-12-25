@@ -265,7 +265,8 @@ final class Outbox: ObservableObject {
     /// returns the error, so the screen that made it can say why, the same as online.
     func submit(_ write: PendingWrite, timeout: Duration = .seconds(8)) async -> SubmitResult {
         guard let queued = enqueue(write) else { return .queued }
-        guard isOnline, !isHeldByAProblem(queued) else { return .queued }
+        // Nothing made in a new group can go out while its create waits for a retry.
+        guard isOnline, !heldWrites(including: setAside).contains(queued.id) else { return .queued }
         submitted.insert(queued.id)
         let result = await answer(to: queued.id, timeout: timeout)
         submitted.remove(queued.id)

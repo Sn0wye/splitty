@@ -222,6 +222,21 @@ struct OfflineCreateTests {
 
     // MARK: - Group details
 
+    /// The network is up and the server is not: the sheet closes instead of waiting for a send
+    /// that cannot happen before the group's retry.
+    @Test func savingInAGroupWaitingForItsRetryDoesNotWait() async throws {
+        let outbox = outbox(isOnline: true)
+        let id = try await offlineGroup(outbox)
+        let session = sessions(outbox).open(id)
+
+        let started = ContinuousClock.now
+        session.report(.expenseCreated(try await session.expenseFormDataSource().create(request("Taxi", groupId: id))))
+
+        #expect(ContinuousClock.now - started < .seconds(4))
+        #expect(session.expenses.map(\.description) == ["Taxi"])
+        #expect(server.creates.isEmpty)
+    }
+
     /// Nothing is on the server yet, so there is one create, with the last values, and every
     /// amount in the currency the group ends up with.
     @Test func editingAnUnsentGroupChangesItsCreate() async throws {
