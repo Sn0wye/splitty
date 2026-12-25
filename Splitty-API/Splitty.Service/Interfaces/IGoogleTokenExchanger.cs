@@ -14,6 +14,7 @@ public interface IGoogleTokenExchanger
 {
     /// Exchanges a one-time authorization code for an identity.
     /// Throws <see cref="UnauthorizedAccessException"/> when Google rejects the code
-    /// or the returned `id_token` fails validation.
+    /// or the returned `id_token` fails validation, and
+    /// <see cref="GoogleUnavailableException"/> when Google gave no verdict.
     Task<GoogleIdentity> ExchangeAsync(string authCode, CancellationToken cancellationToken = default);
 }

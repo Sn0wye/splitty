@@ -48,7 +48,7 @@ public class GlobalExceptionHandlingMiddleware(
                 context.User.FindFirstValue(ClaimTypes.NameIdentifier),
                 context.TraceIdentifier);
 
-            if (IsDatabaseUnavailable(ex))
+            if (ex is GoogleUnavailableException || IsDatabaseUnavailable(ex))
             {
                 await WriteAsync(context, 503, "The service is temporarily unavailable. Try again later.", ex);
             }
