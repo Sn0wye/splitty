@@ -6,7 +6,7 @@
 - During implementation, run only the tests directly related to the changed feature, through `scripts/test-focused.sh <SplittyTests/Suite>...`. It fails a run that executed nothing and lists skipped tests; report both.
 - Tests that assert copy or formatted dates pin the language with `@Suite(.appLanguage(.english))` or `AppLanguage.$pinned.withValue`. Never write the language to `UserDefaults.standard` in a test.
 - Do not run the complete `SplittyTests` suite or any `SplittyUITests` without explicit user approval.
-- Reserve full unit and UI test-suite runs for release validation or an explicit user request. CI does not build or test the iOS app.
+- Reserve full unit and UI test-suite runs for release validation or an explicit user request. CI only compiles the iOS app and `SplittyTests` for the simulator; it runs no iOS test.
 - Report runtime concerns that cannot be verified statically instead of automatically expanding the test scope.
 
 ## Agent skills
